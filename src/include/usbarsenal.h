@@ -41,7 +41,7 @@
 #include <unistd.h>
 
 #define UA_NAME "usb-arsenal"
-#define UA_VERSION "1.6.0"
+#define UA_VERSION "1.8.5"
 
 /* Our own gadget directory, and the instance name every function we create
  * carries */
@@ -230,6 +230,8 @@ int ua_setup_set(struct ua_setup *s, const char *assignment);
 int ua_running_take(enum ua_fn fn, unsigned mask);
 int ua_running_clear(enum ua_fn fn);
 int ua_running_clear_lun(int lun);
+int ua_setup_key_pending(const char *name, const struct ua_setup *setup,
+                         const struct ua_setup *running);
 int ua_setup_pending(enum ua_fn fn, const struct ua_setup *setup,
                      const struct ua_setup *running);
 void ua_setup_json(const struct ua_gadget *g, int live, int *first);
@@ -256,7 +258,27 @@ void ua_usage_error(const char *cmd, const char *fmt, ...)
 int ua_want_help(int argc, char **argv);
 const char *ua_bad_option(char **argv);
 
-/* gadgets/storage.c */
+/* One function's share of `start` (main.c), which binds once for all of them.
+ * prep checks, from the setup, all that can fail before the gadget is touched
+ * and returns what is left to do (0 when the function already runs); stage
+ * runs between begin and commit and removes what it made if it fails; unstage
+ * takes a staged function back out when a later one fails; serve runs after
+ * the bind and returns 0 or -1. */
+#define UA_DO_SERVE (1 << 0)
+#define UA_DO_STAGE (1 << 1)
+
+struct ua_part {
+  const char *name;
+  int need; /* UA_NEED_* */
+  int (*prep)(struct ua_gadget *g);
+  int (*stage)(struct ua_gadget *g);
+  void (*unstage)(struct ua_gadget *g);
+  int (*serve)(struct ua_gadget *g);
+};
+
+extern const struct ua_part ua_storage_part, ua_tether_part, ua_hid_part;
+
+/* gadgets/storage/storage.c */
 
 int ua_cmd_storage(int argc, char **argv);
 void ua_help_storage(void);
@@ -270,11 +292,13 @@ void ua_status_hid(const struct ua_gadget *g, int json);
 void ua_hid_reapply(const struct ua_gadget *g);
 int ua_hid_evict(const struct ua_gadget *g);
 
-/* gadgets/tether.c */
+/* gadgets/tether/tether.c */
 
 int ua_cmd_tether(int argc, char **argv);
 void ua_help_tether(void);
 void ua_status_tether(const struct ua_gadget *g, int json);
-void ua_tether_kill(void);
+int ua_tether_kill(void);
+int ua_tether_apply_replugs(const struct ua_setup *setup,
+                            const struct ua_setup *running);
 
 #endif /* USBARSENAL_H */

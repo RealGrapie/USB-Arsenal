@@ -16,6 +16,8 @@ CC ?= cc
 VERSION := $(shell grep "define UA_VERSION" $(SRC_DIR)/include/usbarsenal.h | awk '{print $$3}' | tr -d '"')
 COMMITS := $(shell git rev-list --count HEAD 2>/dev/null || echo 0)
 VERSION_CODE := $(shell echo $(VERSION) | awk -F. '{print ($$1*1000 + $$2*100 + $$3*10) * 10000 + $(COMMITS)}')
+# Commit the build came from, -dirty with uncommitted changes, unknown outside git
+GIT_REV := $(or $(shell git describe --always --dirty --exclude='*' 2>/dev/null),unknown)
 NPROC   := $(shell nproc 2>/dev/null || echo 4)
 
 V ?= 0
@@ -36,13 +38,27 @@ SRCS = $(SRC_DIR)/main.c \
        $(SRC_DIR)/gadget.c \
        $(SRC_DIR)/config.c \
        $(SRC_DIR)/setup.c \
-       $(SRC_DIR)/gadgets/storage.c \
+       $(SRC_DIR)/gadgets/storage/storage.c \
+       $(SRC_DIR)/gadgets/storage/image.c \
        $(SRC_DIR)/gadgets/hid.c \
-       $(SRC_DIR)/gadgets/tether.c \
-       $(SRC_DIR)/net/netlink.c \
-       $(SRC_DIR)/net/iptables.c \
-       $(SRC_DIR)/net/dhcp.c \
-       $(SRC_DIR)/net/ra.c \
+       $(SRC_DIR)/gadgets/tether/tether.c \
+       $(SRC_DIR)/gadgets/tether/gateway.c \
+       $(SRC_DIR)/gadgets/tether/routed.c \
+       $(SRC_DIR)/gadgets/tether/monitor.c \
+       $(SRC_DIR)/net/nl/core.c \
+       $(SRC_DIR)/net/nl/link.c \
+       $(SRC_DIR)/net/nl/addr.c \
+       $(SRC_DIR)/net/nl/linkdump.c \
+       $(SRC_DIR)/net/nl/route_query.c \
+       $(SRC_DIR)/net/nl/rule.c \
+       $(SRC_DIR)/net/ipt/core.c \
+       $(SRC_DIR)/net/ipt/match.c \
+       $(SRC_DIR)/net/ipt/insert.c \
+       $(SRC_DIR)/net/ipt/remove.c \
+       $(SRC_DIR)/net/ipt/rules.c \
+       $(SRC_DIR)/net/dhcp/server.c \
+       $(SRC_DIR)/net/dhcp/proto.c \
+       $(SRC_DIR)/net/dhcp/ra.c \
        $(SRC_DIR)/net/uplink.c \
        $(SRC_DIR)/net/netns.c
 
@@ -64,6 +80,16 @@ ARCH := $(shell $(CC) -dumpmachine 2>/dev/null | cut -d'-' -f1 | \
 OBJ_DIR = $(OUT_DIR)/.obj/$(ARCH)
 OBJS    = $(SRCS:$(SRC_DIR)/%.c=$(OBJ_DIR)/%.o)
 -include $(OBJS:.o=.d)
+
+# CFLAGS changes are not tracked, so a stamp that is rewritten only when the
+# commit changes is what makes main.o pick up a new GIT_REV
+GIT_REV_STAMP = $(OBJ_DIR)/git-rev
+$(GIT_REV_STAMP): FORCE
+	@mkdir -p $(dir $@)
+	@echo '$(GIT_REV)' | cmp -s - $@ || echo '$(GIT_REV)' > $@
+$(OBJ_DIR)/main.o: $(GIT_REV_STAMP)
+$(OBJ_DIR)/main.o: CFLAGS += -DUA_GIT_REV='"$(GIT_REV)"'
+FORCE:
 
 find-cc = $(shell \
 	if [ -n "$(MUSL_CROSS)" ] && [ -f "$(MUSL_CROSS)/$(1)-gcc" ]; then \

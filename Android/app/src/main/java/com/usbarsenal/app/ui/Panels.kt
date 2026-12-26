@@ -47,6 +47,8 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import com.usbarsenal.app.R
+import com.usbarsenal.app.str
 import com.usbarsenal.app.lcd.dashes
 import com.usbarsenal.app.lcd.Inverted
 import com.usbarsenal.app.lcd.Lcd
@@ -93,7 +95,7 @@ fun Drive(lun: Int, image: DriveImage?, serving: Boolean, onEject: () -> Unit, m
                     IconButton({
                         haptics.gestureEnd()
                         onEject()
-                    }) { Icon(Icons.Rounded.Eject, contentDescription = "Eject") }
+                    }) { Icon(Icons.Rounded.Eject, contentDescription = str(R.string.parts_eject)) }
                 }
             }
         }
@@ -123,7 +125,7 @@ fun Drive(lun: Int, image: DriveImage?, serving: Boolean, onEject: () -> Unit, m
                         }
                     }
                 } else {
-                    Ink(c.onSurfaceVariant) { Text("Empty", LcdType.data, Modifier.weight(1f)) }
+                    Ink(c.onSurfaceVariant) { Text(str(R.string.m3_drive_empty), LcdType.data, Modifier.weight(1f)) }
                 }
             }
         }
@@ -132,7 +134,7 @@ fun Drive(lun: Int, image: DriveImage?, serving: Boolean, onEject: () -> Unit, m
 
 // Files and the folder the list reads
 @Composable
-fun FilesHeader(path: String, modifier: Modifier = Modifier, label: String = "Files") = Row(
+fun FilesHeader(path: String, modifier: Modifier = Modifier, label: String = str(R.string.parts_files)) = Row(
     modifier.fillMaxWidth().padding(start = 4.dp, end = 4.dp, bottom = 4.dp),
     horizontalArrangement = Arrangement.spacedBy(Lcd.tight),
     verticalAlignment = Alignment.CenterVertically,

@@ -1,5 +1,5 @@
 /*
- * USB Arsenal - lifted from Droidspaces (src/net/network.c) by the same author
+ * USB Arsenal - lifted from Droidspaces (src/net/network.c)
  *
  * Finds the interface and routing table that currently reach the internet,
  * so tethered traffic can be pointed at it. Android keeps one routing table
@@ -10,7 +10,7 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
-#include "net.h"
+#include "net/net.h"
 #include "usbarsenal.h"
 #include <fnmatch.h>
 #include <linux/rtnetlink.h>

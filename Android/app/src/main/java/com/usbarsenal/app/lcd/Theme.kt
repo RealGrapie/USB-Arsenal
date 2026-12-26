@@ -3,6 +3,7 @@ package com.usbarsenal.app.lcd
 import android.app.Activity
 import android.content.Context
 import android.os.Build
+import androidx.annotation.StringRes
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -36,6 +37,8 @@ import androidx.core.content.edit
 import androidx.core.graphics.drawable.toDrawable
 import androidx.core.view.WindowCompat
 import com.materialkolor.dynamicColorScheme
+import com.usbarsenal.app.R
+import com.usbarsenal.app.str
 import kotlin.properties.ReadWriteProperty
 import kotlin.reflect.KProperty
 
@@ -64,24 +67,34 @@ object LcdType {
 }
 
 // Light, dark, or dark on true black for OLED panels; System follows the phone
-enum class Mode(val label: String) { System("System"), Light("Light"), Dark("Dark"), Amoled("AMOLED") }
+enum class Mode(@StringRes private val labelId: Int) {
+    System(R.string.m3_mode_system),
+    Light(R.string.m3_mode_light),
+    Dark(R.string.m3_mode_dark),
+    Amoled(R.string.m3_mode_amoled),
+    ;
+
+    val label: String get() = str(labelId)
+}
 
 /*
  * Where the colours come from: the wallpaper (Material You, Android 12 and later), or a seed.
  * The seeds are the old LCD themes' lit colours, so a palette still reads as the same app.
  */
-enum class Palette(val label: String, val seed: Color?) {
-    Dynamic("Wallpaper", null),
-    Amber("Amber", Color(0xFFFFA62E)),
-    Orange("Orange", Color(0xFFFF8200)),
-    Pea("Pea", Color(0xFF9BBC0F)),
-    Phosphor("Phosphor", Color(0xFF3DF07A)),
-    Vfd("Vfd", Color(0xFF5EFFD2)),
-    Ocean("Ocean", Color(0xFF3D7BFF)),
-    Violet("Violet", Color(0xFF8E5CFF)),
-    Rose("Rose", Color(0xFFFF4F8B)),
-    Plasma("Plasma", Color(0xFFFF6A2A)),
+enum class Palette(@StringRes private val labelId: Int, val seed: Color?) {
+    Dynamic(R.string.m3_palette_wallpaper, null),
+    Amber(R.string.parts_theme_amber, Color(0xFFFFA62E)),
+    Orange(R.string.parts_theme_orange, Color(0xFFFF8200)),
+    Pea(R.string.parts_theme_pea, Color(0xFF9BBC0F)),
+    Phosphor(R.string.parts_theme_phosphor, Color(0xFF3DF07A)),
+    Vfd(R.string.parts_theme_vfd, Color(0xFF5EFFD2)),
+    Ocean(R.string.m3_palette_ocean, Color(0xFF3D7BFF)),
+    Violet(R.string.m3_palette_violet, Color(0xFF8E5CFF)),
+    Rose(R.string.m3_palette_rose, Color(0xFFFF4F8B)),
+    Plasma(R.string.parts_theme_plasma, Color(0xFFFF6A2A)),
     ;
+
+    val label: String get() = str(labelId)
 
     companion object {
         val supported get() = if (Build.VERSION.SDK_INT >= 31) entries else entries - Dynamic

@@ -1,5 +1,5 @@
 /*
- * USB Arsenal - networking pieces lifted from Droidspaces by the same author
+ * USB Arsenal - networking pieces lifted from Droidspaces
  *
  * Copyright (C) 2026 ravindu644 <droidcasts@protonmail.com>
  * SPDX-License-Identifier: GPL-3.0-or-later
@@ -16,12 +16,7 @@
 #define DS_DNS_DEFAULT_1 "1.1.1.1"
 #define DS_DNS_DEFAULT_2 "8.8.8.8"
 
-/* Router Advertisement frame: ethernet + IPv6 + RA with a prefix option */
-#define DS_RA_FRAME_LEN 102
-#define DS_RA_ROUTER_LIFETIME 1800
-#define DS_RA_INTERVAL_SEC 300
-
-/* netlink.c */
+/* nl/ */
 
 typedef struct ds_nl_ctx ds_nl_ctx_t;
 
@@ -34,9 +29,14 @@ int ds_nl_create_veth_in(ds_nl_ctx_t *ctx, const char *host, const char *peer,
                          int peer_netns_fd, const uint8_t *peer_mac);
 int ds_nl_set_master(ds_nl_ctx_t *ctx, const char *ifname, const char *master);
 int ds_nl_link_up(ds_nl_ctx_t *ctx, const char *ifname);
+int ds_nl_link_down(ds_nl_ctx_t *ctx, const char *ifname);
 int ds_nl_del_link(ds_nl_ctx_t *ctx, const char *ifname);
 int ds_nl_set_mac(ds_nl_ctx_t *ctx, const char *ifname, const uint8_t mac[6]);
 int ds_nl_add_addr4(ds_nl_ctx_t *ctx, const char *ifname, uint32_t ip_be,
+                    uint8_t prefix);
+int ds_nl_del_addr4(ds_nl_ctx_t *ctx, const char *ifname, uint32_t ip_be,
+                    uint8_t prefix);
+int ds_nl_has_addr4(ds_nl_ctx_t *ctx, const char *ifname, uint32_t ip_be,
                     uint8_t prefix);
 int ds_nl_add_addr6(ds_nl_ctx_t *ctx, const char *ifname,
                     const struct in6_addr *ip, uint8_t prefix);
@@ -56,7 +56,7 @@ int ds_nl_del_rule4(ds_nl_ctx_t *ctx, uint32_t src_be, uint8_t src_len,
                     uint32_t dst_be, uint8_t dst_len, int table, int priority);
 int ds_nl_list_ifaces(ds_nl_ctx_t *ctx, char names[][IFNAMSIZ], int max);
 
-/* iptables.c: raw ip_tables socket first, the iptables binary as fallback */
+/* ipt/: raw ip_tables socket first, the iptables binary as fallback */
 
 int ds_ipt_ensure_masquerade(int family, const char *src_cidr);
 int ds_ipt_host_rules_present(int family, const char *iface,
@@ -68,19 +68,13 @@ int ds_ipt_remove_nat_rules(int family, const char *subnet, const char *iface);
 int ds_ipt6_available(void);
 int ds_ipt4_nat_available(void);
 
-/* dhcp.c: single-lease DHCP server thread bound to one interface */
+/* dhcp/server.c: single-lease DHCP server thread bound to one interface */
 
 void ds_dhcp_server_start(const char *dns, const char *iface,
                           uint32_t offer_ip_be, uint32_t gw_ip_be,
                           uint32_t netmask_be,
                           const struct in6_addr *ra_prefix);
 void ds_dhcp_server_stop(void);
-
-/* ra.c */
-
-int ds_ra_is_solicit(const uint8_t *frame, size_t len);
-void ds_ra_build(uint8_t *out, const uint8_t mac[6],
-                 const struct in6_addr *prefix);
 
 /* netns.c */
 

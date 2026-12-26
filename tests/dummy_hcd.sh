@@ -60,13 +60,17 @@ printf '\125\252' | dd of="$TMP/disk.img" bs=1 seek=510 conv=notrunc 2>/dev/null
 configured || die "host did not configure the gadget"
 grep -q 1 $G/functions/mass_storage.ua/lun.0/ro || die "auto mode should pick a read-only disk"
 grep -q 0 $G/functions/mass_storage.ua/lun.0/cdrom || die "MBR image must not be a CD-ROM"
-ok "storage start: bound, configured, disk mode"
+# The boot menu's name: blank vendor, the image's name as the product, blank revision
+[ "$(cat $G/functions/mass_storage.ua/lun.0/inquiry_string)" = "        disk                    " ] ||
+  die "the inquiry string should be the image's name"
+ok "storage start: bound, configured, disk mode, named after the image"
 
 # No MBR: auto mode must fall back to CD-ROM. A mode change rebinds, by design.
 truncate -s 2M "$TMP/plain.iso"
 "$B" $A storage start "$TMP/plain.iso" || die "storage hot-swap"
 grep -q 1 $G/functions/mass_storage.ua/lun.0/cdrom || die "plain image should be a CD-ROM"
 grep -q "$TMP/plain.iso" $G/functions/mass_storage.ua/lun.0/file || die "swap did not load the new image"
+grep -q '^        plain  ' $G/functions/mass_storage.ua/lun.0/inquiry_string || die "a swap should rename the drive"
 configured || die "the host did not configure the gadget after the mode change"
 ok "storage switch to CD-ROM mode"
 
@@ -162,6 +166,83 @@ grep -q "$TMP/plain2.iso" $G/functions/mass_storage.ua/lun.0/file || die "bare s
 "$B" $A stop || die "stop after the bare start"
 "$B" $A setup reset || die "setup reset"
 ok "a bare start runs the setup"
+
+# `start` binds once for every function it names. The host gives the device a
+# new devnum on every enumeration, so an unchanged one means no replug
+"$B" $A setup set storage_lun0=auto:$TMP/plain2.iso tether_net=0 || die "setup for start"
+"$B" $A start storage tether hid || die "start storage tether hid"
+configured || die "the host did not configure the gadget after start"
+for f in mass_storage.ua ncm.ua hid.ua_kbd hid.ua_mouse; do
+  [ -L $G/configs/c.1/$f ] || die "start did not link $f"
+done
+N=$(cat "$DEV/devnum")
+"$B" $A start storage tether hid | grep -q "already runs" || die "a second start should leave what runs"
+configured && [ "$(cat "$DEV/devnum")" = "$N" ] || die "a second start replugged"
+"$B" $A stop >/dev/null || die "stop after start"
+# A setup that cannot start fails before the gadget is touched
+"$B" $A setup set storage_lun0=auto:$TMP/missing.iso || die "setup set (missing image)"
+"$B" $A start hid storage 2>/dev/null && die "start must fail on a missing image"
+[ ! -e $G/configs/c.1/hid.ua_kbd ] || die "a failed start linked HID"
+"$B" $A setup reset >/dev/null || die "setup reset after start"
+ok "start: every function in one bind, nothing on a setup that cannot start"
+
+# tether apply restarts only the network side on the same link when the host
+# holds nothing that goes stale, and replugs when it does. The network side
+# needs NAT on this PC
+if "$B" $A check --json | grep -q '"nat":1'; then
+  "$B" $A setup set storage_lun0=auto:$TMP/plain2.iso tether_net=0 tether_address=10.77.0.1/24 >/dev/null || die "setup for apply"
+  "$B" $A start storage tether >/dev/null || die "start storage tether"
+  configured || die "the host did not configure storage and tether"
+  # The host is this PC: its end of the link stays out of its own networking,
+  # or the lease the daemon offers would route this PC through itself
+  unhost() {
+    for h in "$DEV":1.*/net/*; do
+      [ -e "$h" ] || continue
+      h=$(basename "$h")
+      ! command -v nmcli >/dev/null || nmcli dev set "$h" managed no 2>/dev/null || true
+      ip link set "$h" down
+    done
+  }
+  unhost
+  IF=$(cat $G/functions/ncm.ua/ifname)
+  N=$(cat "$DEV/devnum")
+  "$B" $A setup set tether_net=1 >/dev/null || die "setup set (network on)"
+  "$B" $A status --json | grep -q '"replug":{"tether":0}' || die "turning the network side on should not say it replugs"
+  "$B" $A tether apply >/dev/null || die "tether apply (network on)"
+  ip -4 addr show dev "$IF" | grep -q "10.77.0.1/24" || die "apply did not bring the network side up on $IF"
+  [ "$(cat "$DEV/devnum")" = "$N" ] || die "turning the network side on replugged"
+  "$B" $A setup set tether_net=0 >/dev/null || die "setup set (network off)"
+  "$B" $A tether apply >/dev/null || die "tether apply (network off)"
+  [ -z "$(ip -4 addr show dev "$IF")" ] || die "the network side left an address on $IF"
+  ip link show "$IF" | grep -q "[<,]UP[,>]" && die "$IF stayed up with nothing served"
+  [ "$(cat "$DEV/devnum")" = "$N" ] || die "turning the network side off replugged"
+  "$B" $A setup set tether_net=1 >/dev/null && "$B" $A tether apply >/dev/null || die "tether apply (network on again)"
+  "$B" $A setup set tether_address=10.78.0.1/24 >/dev/null || die "setup set (address)"
+  "$B" $A status --json | grep -q '"replug":{"tether":1}' || die "a new address while served should say it replugs"
+  "$B" $A tether apply >/dev/null || die "tether apply (address)"
+  configured && [ "$(cat "$DEV/devnum")" != "$N" ] || die "a new address while served must replug"
+  unhost
+  IF=$(cat $G/functions/ncm.ua/ifname)
+  ip -4 addr show dev "$IF" | grep -q "10.78.0.1/24" || die "the new address is not on $IF"
+  "$B" $A setup set tether_function=rndis >/dev/null || die "setup set (rndis)"
+  "$B" $A status --json | grep -q '"replug":{"tether":1}' || die "NCM to RNDIS should say it replugs"
+  N=$(cat "$DEV/devnum")
+  if "$B" $A check --json | grep -q '"rndis":1'; then
+    "$B" $A tether apply >/dev/null || die "tether apply (rndis)"
+    configured && [ "$(cat "$DEV/devnum")" != "$N" ] || die "NCM to RNDIS must replug"
+    [ -L $G/configs/c.1/rndis.ua ] || die "apply did not swap in RNDIS"
+  else
+    # No RNDIS in this kernel: the apply must fail before anything goes
+    "$B" $A tether apply 2>/dev/null && die "tether apply must refuse RNDIS this kernel lacks"
+    [ "$(cat "$DEV/devnum")" = "$N" ] && [ -L $G/configs/c.1/ncm.ua ] || die "a refused swap replugged or dropped NCM"
+  fi
+  grep -q "$TMP/plain2.iso" $G/functions/mass_storage.ua/lun.0/file || die "storage lost its image across the swap"
+  "$B" $A stop >/dev/null || die "stop after apply"
+  "$B" $A setup reset >/dev/null || die "setup reset after apply"
+  ok "tether apply: the network side in place, a stale lease or NCM to RNDIS in one replug"
+else
+  echo "# skipped tether apply: this PC has no NAT"
+fi
 
 # Profiles read through the C loader, and a profile whose file went is named
 printf ' id_product = 0104 \nbogus=1\n' > "$TMP/p.conf"

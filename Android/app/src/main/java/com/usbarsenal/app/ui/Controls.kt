@@ -102,6 +102,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
+import com.usbarsenal.app.R
+import com.usbarsenal.app.str
 import com.usbarsenal.app.lcd.dashes
 import com.usbarsenal.app.lcd.Dither
 import com.usbarsenal.app.lcd.FRAME_MS
@@ -227,7 +229,7 @@ fun nextEnabled(from: Int, d: Int, steps: Int, enabled: (Int) -> Boolean): Int? 
 @Composable
 fun LunStrip(count: Int, selected: Int, onSelect: (Int) -> Unit, onAdd: () -> Unit, modifier: Modifier = Modifier) {
     val options = List(count) { "$it" } + if (count < 8) listOf("+") else emptyList()
-    Segs(options, selected, { if (it == count) onAdd() else onSelect(it) }, modifier, cell = Lcd.lunCell, steps = count, spoken = { if (it == count) "Add a LUN" else "LUN $it" })
+    Segs(options, selected, { if (it == count) onAdd() else onSelect(it) }, modifier, cell = Lcd.lunCell, steps = count, spoken = { if (it == count) str(R.string.parts_lun_add) else str(R.string.parts_lun, it) })
 }
 
 /*
@@ -237,7 +239,8 @@ fun LunStrip(count: Int, selected: Int, onSelect: (Int) -> Unit, onAdd: () -> Un
  * switch; then it shows what is really on, so a failure snaps it back under the error shake.
  */
 @Composable
-fun Dip(on: Boolean, onToggle: (Boolean) -> Unit, label: String, modifier: Modifier = Modifier, enabled: Boolean = true, held: Boolean = false) {
+// [asks]: a sheet confirms the flip first, so the thumb stays until [on] really changes
+fun Dip(on: Boolean, onToggle: (Boolean) -> Unit, label: String, modifier: Modifier = Modifier, enabled: Boolean = true, held: Boolean = false, asks: Boolean = false) {
     val haptics = LocalHaptics.current
     // The flip asked for, until [on] changes or the hold it caused lifts
     var flipped by remember { mutableStateOf<Boolean?>(null) }
@@ -248,8 +251,12 @@ fun Dip(on: Boolean, onToggle: (Boolean) -> Unit, label: String, modifier: Modif
         checked = shown && enabled,
         onCheckedChange = {
             if (held) return@Switch
-            flipped = !on
-            haptics.toggle(!on)
+            if (asks) {
+                haptics.keyPress()
+            } else {
+                flipped = !on
+                haptics.toggle(!on)
+            }
             onToggle(!on)
         },
         modifier = modifier
@@ -342,6 +349,8 @@ fun FunctionRow(
     available: Boolean = true,
     // false holds the switch where it is (a command running, the backend needing attention)
     enabled: Boolean = available,
+    // a flip is asked about first, so the switch moves only once it is confirmed
+    asks: Boolean = false,
 ) {
     val open = remember { MutableInteractionSource() }
     val haptics = LocalHaptics.current
@@ -377,7 +386,7 @@ fun FunctionRow(
                         }
                     }
                 }
-                Dip(on, onToggle, label, enabled = available, held = !enabled)
+                Dip(on, onToggle, label, enabled = available, held = !enabled, asks = asks)
             }
         }
     }
@@ -631,21 +640,28 @@ sealed interface Port {
 
     data class Stopping(val command: String) : Port
 
+    // A command that changes the gadget without a replug: the host keeps every function
+    data class Applying(val command: String) : Port
+
     data class Android(val detail: String = "") : Port
 }
 
 // What the bar's row says for a while after a command fails; the fault itself is the fault line
 private data object Failed
 
+private val Port.busy get() = this is Port.Replugging || this is Port.Stopping || this is Port.Applying
+
 /*
  * Home's bottom bar: a tonal surface flush to the screen edges, its ground reaching under the
  * navigation bar. One height in every state, so nothing above it moves: what holds the port and
- * Stop all, disabled while there is nothing to stop. [binds] counts the times the port left
+ * its key: Start while Android has the port, else Stop all. [binds] counts the times the port left
  * Android (the app thuds for those, so a replug ending here only ticks); [failed] counts failed
  * commands, each one showing Failed for 2.4s or until the next command starts.
  */
 @Composable
-fun BottomBar(port: Port, onStopAll: () -> Unit, modifier: Modifier, binds: Int, failed: Int) {
+// [onStart]: what the key starts while Android holds the port, null with nothing picked;
+// [working]: a command runs, which holds Stop all even where the bar still says Bound
+fun BottomBar(port: Port, onStopAll: () -> Unit, onStart: (() -> Unit)?, modifier: Modifier, binds: Int, failed: Int, working: Boolean = false) {
     val haptics = LocalHaptics.current
     // A failure from before the bar was drawn (Home opened again) is not played
     var seenFails by remember { mutableIntStateOf(failed) }
@@ -657,14 +673,17 @@ fun BottomBar(port: Port, onStopAll: () -> Unit, modifier: Modifier, binds: Int,
         delay(BONK_MS)
         failing = false
     }
-    val busy = port is Port.Replugging || port is Port.Stopping
+    val busy = port.busy
     // The next command ends the failure, so a short one never brings Failed back after it
     LaunchedEffect(busy) { if (busy) failing = false }
     // A replug that ends bound ticks; a real bind already thudded, from the app
     var seenBinds by remember { mutableIntStateOf(binds) }
-    val bound = port is Port.Bound
+    // Applying keeps the link, so it is still bound; a bar drawn while bound does not tick
+    val bound = port is Port.Bound || port is Port.Applying
+    var wasBound by remember { mutableStateOf(bound) }
     LaunchedEffect(bound) {
-        if (bound && binds <= seenBinds && seenBinds >= 0) haptics.tick()
+        if (bound && !wasBound && binds <= seenBinds) haptics.tick()
+        wasBound = bound
         seenBinds = binds
     }
     val row: Any = if (failing && !busy) Failed else port
@@ -682,12 +701,13 @@ fun BottomBar(port: Port, onStopAll: () -> Unit, modifier: Modifier, binds: Int,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 val (word, detail) = when (row) {
-                    is Port.Bound -> "Bound" to row.udc
-                    is Port.Replugging -> "Replugging" to row.command
-                    is Port.Stopping -> "Stopping" to row.command
-                    Failed -> "Failed" to ""
-                    is Port.Android -> "Port with Android" to row.detail
-                    else -> "Port with Android" to ""
+                    is Port.Bound -> str(R.string.parts_port_bound) to row.udc
+                    is Port.Replugging -> str(R.string.parts_port_replugging) to row.command
+                    is Port.Stopping -> str(R.string.parts_port_stopping) to row.command
+                    is Port.Applying -> str(R.string.parts_port_applying) to row.command
+                    Failed -> str(R.string.parts_port_failed) to ""
+                    is Port.Android -> str(R.string.parts_port_android) to row.detail
+                    else -> str(R.string.parts_port_android) to ""
                 }
                 Box(
                     Modifier.size(40.dp).background(
@@ -701,7 +721,7 @@ fun BottomBar(port: Port, onStopAll: () -> Unit, modifier: Modifier, binds: Int,
                     contentAlignment = Alignment.Center,
                 ) {
                     when (row) {
-                        is Port.Replugging, is Port.Stopping -> CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.5.dp, color = c.onSecondaryContainer)
+                        is Port.Replugging, is Port.Stopping, is Port.Applying -> CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.5.dp, color = c.onSecondaryContainer)
                         is Port.Bound -> Icon(Icons.Rounded.Usb, null, tint = c.onPrimary)
                         Failed -> Icon(Icons.Rounded.ErrorOutline, null, tint = c.onError)
                         else -> Icon(Icons.Rounded.PhoneAndroid, null, tint = c.onSecondaryContainer)
@@ -712,8 +732,13 @@ fun BottomBar(port: Port, onStopAll: () -> Unit, modifier: Modifier, binds: Int,
                     // Always there, empty with Android, so the row never changes height
                     Ink(c.onSurfaceVariant) { Marquee(detail, LcdType.data, Modifier.fillMaxWidth()) }
                 }
-                // Live whenever the gadget really is bound, Failed showing or not
-                Key("Stop all", Modifier.widthIn(min = 120.dp), primary = true, enabled = port is Port.Bound, haptic = { gestureEnd() }, onClick = onStopAll)
+                // With Android: Start, live once something is picked. Otherwise Stop all, live
+                // whenever the gadget really is bound, Failed showing or not
+                if (port is Port.Android) {
+                    Key(str(R.string.parts_start), Modifier.widthIn(min = 120.dp), primary = true, enabled = onStart != null, onClick = { onStart?.invoke() })
+                } else {
+                    Key(str(R.string.parts_stop_all), Modifier.widthIn(min = 120.dp), primary = true, enabled = port is Port.Bound && !working, haptic = { gestureEnd() }, onClick = onStopAll)
+                }
             }
         }
     }
@@ -764,5 +789,5 @@ fun Fault(message: String, onLog: (() -> Unit)?, modifier: Modifier = Modifier) 
     Icon(Icons.Rounded.ErrorOutline, null)
     Text(message, LcdType.data, Modifier.weight(1f), maxLines = 3)
     // The label says where it leads; a fault with nothing to open does not promise it
-    if (onLog != null) Text("Log", MaterialTheme.typography.labelLarge)
+    if (onLog != null) Text(str(R.string.common_log), MaterialTheme.typography.labelLarge)
 }

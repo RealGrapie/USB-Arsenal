@@ -10,14 +10,14 @@ controller, and always hands the controller back. Research behind the decisions 
 
 | File | Role |
 |---|---|
-| `src/include/usbarsenal.h` | the one header every `.c` includes |
+| `src/include/usbarsenal.h` | the one header every `.c` includes; `include/net/net.h` is the public net API |
 | `src/main.c` | global options, command table, help |
 | `src/gadget.c` | the gadget core: open, begin, add, commit, teardown, hand-back |
 | `src/check.c` | capability probing, `check`, the NCM safety rule |
 | `src/config.c` | profiles: loader, `generate`, `set`, the active profile |
 | `src/utils.c` | logging, file and process helpers, workspace paths, fd passing |
-| `src/gadgets/{storage,hid,tether}.c` | the three commands |
-| `src/net/` | netlink, DHCP, RA, iptables, uplink and netns helpers lifted from Droidspaces (`ds_` names kept so they can be re-synced) |
+| `src/gadgets/storage/`, `hid.c`, `tether/` | the three commands; `storage/image.c` gets an image ready for the kernel, and `tether/` splits into `routed.c`, `gateway.c` and `monitor.c` |
+| `src/net/` | lifted from Droidspaces under its own names: `nl/` (netlink), `ipt/` (iptables), `dhcp/` (DHCP and RA); `uplink.c` and `netns.c` build on its old `network.c` |
 | `module/` | the KernelSU/Magisk module (`make module`) |
 | `kernel-patches/<version>/` | `git format-patch` exports of kernel fixes |
 
@@ -65,6 +65,25 @@ functions, attributes written while unlinked) → `commit`. Failures go to `tear
 - **SIGHUP and SIGPIPE are ignored** process-wide, because releasing Android kills adbd
   and the shell the command may be running from.
 
+### Several functions in one bind (`start`)
+
+A host reads the device's interfaces once, when it enumerates, and configfs refuses to link a
+function into a bound gadget (`config_usb_cfg_link()` returns `EINVAL` while `udc_name` is
+set). So every function added later unbinds the whole device for a moment, and the host loses
+every drive with it: a system it booted from one of them loses its root. `usb-arsenal start
+storage tether hid` avoids that by binding once. Each function exports a `struct ua_part`
+(`usbarsenal.h`) in three steps that its own `<function> start` also uses:
+- **`prep`:** reads the setup and checks everything that can fail before the gadget is
+  touched (images opened and prepared, NAT, a running daemon, the gateway's cable). It returns
+  what is left: nothing when the function runs already, only `serve` for tethering that runs
+  without its network side, else `stage` and `serve`.
+- **`stage`:** runs between the one `begin` and `commit`, and takes out what it made if it
+  fails; `unstage` takes out a function staged before a later one failed, so the commit binds
+  the gadget as it was.
+- **`serve`:** runs after the bind: the tether interface and its daemon, the HID nodes'
+  access, the storage log, then `ua_running_take`. A tether serve that fails removes its
+  function (one more replug), as `tether start` does.
+
 ### The gadget
 
 USB Arsenal builds its own configfs gadget, `usb_arsenal`, next to Android's `g1`, and
@@ -77,6 +96,26 @@ and `0002` in `kernel-patches/4.14/`, which fix both. The failed `mkdir` (ENOMEM
 detector: it changes nothing but a sysfs duplicate-name line in `dmesg`. Riding inside `g1` instead was tried
 and removed: Android's HAL rewrites `g1` on every plug and mode change, and racing it
 breaks ADB and MTP.
+
+### No ADB in our gadget
+
+ADB stays off while USB Arsenal holds the port, on purpose. adbd talks through a FunctionFS
+instance, and the kernel unbinds whichever gadget that instance is in each time adbd closes `ep0`
+while bound (`ffs_closed()` calls `unregister_gadget_item()`, in the 4.9 and 5.15 trees alike).
+adbd closes it on every `FUNCTIONFS_DISABLE`, which the host causes with each USB reset or
+disconnect, and whenever adbd restarts (AOSP `packages/modules/adb@1cf2f01`, `daemon/usb.cpp`).
+Android lives with that because init or the gadget HAL rebinds `g1` when adbd sets
+`sys.usb.ffs.ready=1` again. In our gadget every one of those rebinds would be a replug, and a PC
+booting from a served drive resets the bus several times on the way up (firmware, bootloader,
+kernel), so its drive would drop mid-boot. Sharing `g1` instead (NetHunter's way) has the same
+replugs, only recovered by Android, plus the HAL race above. Putting it in ours would also need a
+second FunctionFS name, since `g1` owns `adb` and names are global (`ffs_name_dev()` returns
+EBUSY), mounted over `/dev/usb-ffs/adb`, which adbd hardcodes.
+
+A gadget with no FunctionFS daemon has nothing that can unbind it: a host reset re-enumerates it,
+and Android never writes to it. ADB over the tether link (adbd restarted with
+`service.adb.tcp.port`, firewalled to the USB interface, since adbd cannot listen on one address)
+would work without touching the gadget; it was looked at on 2026-12-12 and not built.
 
 ### Pullup: the Android HACK, and a trap
 
@@ -166,15 +205,23 @@ What each function starts with, in the same format and through the same table ma
 
 `<function> apply` brings what runs to the setup, deciding against the kernel: storage LUN by
 LUN (eject, in-place swap under the lock, one commit for the rest, nothing for a LUN already
-serving its file), tether and HID by swapping the function inside the caller's `begin`, one replug of the whole
-gadget that never hands the port back to Android (`ua_crit_leave` closes that section when
-`do_start` committed).
-`status --json` prints `boot_id`, `setup`, `running` and `pending` (linked and the two differ,
-empty values compared as the profile's). The Android app is one client of this: it edits the
+serving its file), HID, and tether when `ua_tether_apply_replugs` says so, by swapping the
+function inside the caller's `begin`, one replug of the whole gadget that never hands the port
+back to Android (`ua_crit_leave` closes that section when `do_start` committed). Tether replugs
+for NCM against RNDIS, and for a lease the host holds going stale (a new address, DNS or
+gateway while it is served), since a host asks again only when it sees the device again and a
+short carrier blip does not make every DHCP client ask. Turning the network side on or off, or
+a new upstream, only restarts the daemon on the same link (taken down while nothing is
+served): `net_down` takes off the IPv4 address it added (`ds_nl_del_addr4`) and flushes IPv6
+by turning it off and on, so the next start finds a clean link. A daemon that had to be
+SIGKILLed cleaned nothing; rather than replug a host it was told keeps its drives, that apply
+fails and names `tether stop`.
+`status --json` prints `boot_id`, `setup`, `running`, `pending` (linked and the two differ,
+empty values compared as the profile's) and `replug` (whether tether's apply replugs). The Android app is one client of this: it edits the
 setup, starts bare, applies, and shows `pending`; it keeps no setup of its own
 ([research/06-app-state.md](research/06-app-state.md)).
 
-## The tether process (`src/gadgets/tether.c`)
+## The tether process (`src/gadgets/tether/`)
 
 `tether start` forks the network side and waits on a pipe for it to report up or down.
 Its main loop is Droidspaces' route monitor with our own subnets and interface: it

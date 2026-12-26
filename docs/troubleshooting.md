@@ -51,6 +51,12 @@ That happens when switching between disk and CD-ROM, or when the host had locked
 drive (Linux does that to a drive it has open). It is a re-plug by design; the other
 functions come back with it.
 
+**The computer booted from the phone froze when tether or HID was turned on.**
+Adding a function re-plugs the whole device (the kernel cannot add one to a bound gadget), so
+the computer loses its drive for a moment and the system it booted from it stops. Start
+everything it needs together, before it boots: pick them on Home and press **Start**, or
+`usb-arsenal start storage tether hid`.
+
 **Tethering is up but the host has no address.**
 The host's network manager may not have picked up the adapter, especially if its name
 changed because storage or HID were added. On Linux: `nmcli device connect <adapter>`.
@@ -66,6 +72,19 @@ Give the link a "never default route" profile; see
 The kernel has Samsung's f_ncm bug: a second NCM instance panics it. USB Arsenal tethers
 over RNDIS there. Patch `0003` in `kernel-patches/4.14/` fixes the kernel, and NCM comes
 back by itself. See [kernel-patches/README.md](../kernel-patches/README.md).
+
+**`check` says there is no mass_storage, but the kernel has `CONFIG_USB_CONFIGFS_MASS_STORAGE`.**
+On a Qualcomm-derived kernel every mass_storage instance registers
+`/sys/class/android_usb/f_mass_storage`, and Android's own instance (`mass_storage.0` in
+`g1`) already did, so ours cannot be created. `check` says so when that is the cause. Patch
+`0012` in `kernel-patches/4.9/` (or its 4.19 and 5.15 copies) shares the device between the
+instances. See [kernel-patches/README.md](../kernel-patches/README.md).
+
+**The phone reboots as soon as NCM tethering carries traffic.**
+A Qualcomm 4.9 kernel: its `u_ether` reads a packet that f_ncm's timer flush never passes,
+and the kernel panics in a softirq (`eth_start_xmit` from `ncm_tx_tasklet` in the last
+kmsg). Patch `0013` in `kernel-patches/4.9/` puts the missing check back. Until the kernel is
+patched, tether with `--rndis`. See [kernel-patches/README.md](../kernel-patches/README.md).
 
 **"This is stock Samsung configfs, which cannot create a second gadget".**
 A stock Samsung 4.x kernel: its configfs cannot build a gadget next to Android's (the
@@ -91,3 +110,7 @@ restored it.
 next start. An edit of the active profile counts from the next start too, since the active
 profile is a link to your file. `identity show` names a linked file that has gone
 (`(missing)`): the host then gets the built-in defaults.
+
+---
+
+Previous: [Containers](containers.md)

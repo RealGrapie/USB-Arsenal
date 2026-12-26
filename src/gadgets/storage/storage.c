@@ -10,22 +10,14 @@
  * docs/developer/research/03-mass-storage-cdrom.md.
  */
 
+#include "internal.h"
 #include "usbarsenal.h"
-#include <linux/loop.h>
-#include <sys/xattr.h>
 
 #define FUNC UA_F_STORAGE
 
-/* The profile's SCSI inquiry string, empty for the kernel's own */
+/* The profile's SCSI inquiry string, empty for each image's own name */
 static char inquiry[32];
 
-/* storage_common.c clamps a CD-ROM to 256*60*75-1 frames of 2048 bytes on
- * every kernel we support, and only logs it. Past this the host reads a
- * silently truncated disc. */
-#define CDROM_MAX_BYTES ((long long)(256 * 60 * 75 - 1) * 2048)
-#define CDROM_MIN_BYTES (300LL * 2048)
-
-enum mode { MODE_AUTO, MODE_CDROM, MODE_DVD, MODE_DISK, MODE_RW };
 static const char *const mode_names[] = {"auto", "cdrom", "dvd", "disk", "rw"};
 #define NMODES (int)(sizeof(mode_names) / sizeof(mode_names[0]))
 
@@ -35,10 +27,6 @@ static int mode_of(const char *name) {
       return i;
   return -1;
 }
-
-#ifndef LOOP_SET_BLOCK_SIZE
-#define LOOP_SET_BLOCK_SIZE 0x4C09
-#endif
 
 void ua_help_storage(void) {
   printf(
@@ -93,20 +81,6 @@ void ua_help_storage(void) {
       "  truncate -s 4G pendrive.img\n");
 }
 
-/* An MBR or GPT means the image boots as a disk: isohybrid ISOs carry one
- * for exactly that reason. A plain ISO9660 image starts with 32 KB of zeros,
- * so it gets CD-ROM mode, the only way it can boot. */
-static enum mode detect_mode(int fd) {
-  unsigned char buf[1024];
-  if (pread(fd, buf, sizeof(buf), 0) != (ssize_t)sizeof(buf))
-    return MODE_CDROM;
-  if (buf[510] == 0x55 && buf[511] == 0xAA)
-    return MODE_DISK;
-  if (!memcmp(buf + 512, "EFI PART", 8))
-    return MODE_DISK;
-  return MODE_CDROM;
-}
-
 static int open_image(const char *image, enum mode mode);
 
 static int lun_dir(const char *fdir, int lun, char *out, size_t size) {
@@ -146,14 +120,37 @@ static int lun_eject_wait(const char *ldir) {
   return r;
 }
 
+/* What a firmware's boot menu lists the drive as: the SCSI inquiry's
+ * vendor(8) product(16) revision(4). The profile's string when it sets one,
+ * else the image's name with its extension cut, so drives tell apart. Vendor
+ * and revision stay blank: a firmware prints them around the name. */
+static void lun_inquiry(const char *ldir, const char *image) {
+  if (inquiry[0]) {
+    write_attr(ldir, "inquiry_string", inquiry);
+    return;
+  }
+  const char *b = strrchr(image, '/');
+  b = b ? b + 1 : image;
+  const char *dot = strrchr(b, '.');
+  size_t n = dot && dot > b ? (size_t)(dot - b) : strlen(b);
+  char s[8 + 16 + 4 + 1];
+  memset(s, ' ', sizeof(s) - 1);
+  s[sizeof(s) - 1] = '\0';
+  /* SCSI wants printable ASCII; anything else would show as garbage */
+  for (size_t i = 0; i < n && i < 16; i++)
+    s[8 + i] =
+        (unsigned char)b[i] >= 0x20 && (unsigned char)b[i] < 0x7f ? b[i] : '_';
+  write_attr(ldir, "inquiry_string", s);
+}
+
 /* Write order matters: cdrom and ro return EBUSY while a file is open, so
- * the medium goes out first and the new one goes in last. */
-/* Returns -EBUSY, quietly, when the host holds a medium lock: the caller
+ * the medium goes out first and the new one goes in last.
+ * Returns -EBUSY, quietly, when the host holds a medium lock: the caller
  * decides whether a rebind (which clears it) is the way out. With wait set
  * the eject is retried while the kernel processes that disconnect. A medium
  * the kernel refuses puts the old one back. */
-static int lun_load(const char *ldir, const char *path, enum mode mode,
-                    int wait) {
+static int lun_load(const char *ldir, const char *path, const char *name,
+                    enum mode mode, int wait) {
   char cur[PATH_MAX] = "", file[PATH_MAX + 2], ro[4] = "", cdrom[4] = "";
   int old = -1, r = -1;
   snprintf(file, sizeof(file), "%s/file", ldir);
@@ -171,8 +168,6 @@ static int lun_load(const char *ldir, const char *path, enum mode mode,
     }
   }
   write_attr(ldir, "removable", "1");
-  if (inquiry[0])
-    write_attr(ldir, "inquiry_string", inquiry);
   if (write_attr(ldir, "cdrom", mode == MODE_CDROM ? "1" : "0") < 0 &&
       mode == MODE_CDROM) {
     ua_error("This kernel cannot emulate a CD-ROM (no lun.N/cdrom)");
@@ -185,6 +180,7 @@ static int lun_load(const char *ldir, const char *path, enum mode mode,
     ua_error("The kernel refused %s: %s", path, strerror(errno));
     goto restore;
   }
+  lun_inquiry(ldir, name);
   r = 0;
   goto out;
 
@@ -204,248 +200,6 @@ out:
   if (old >= 0)
     close(old);
   return r;
-}
-
-/* f_mass_storage reads the image from a kernel thread, so SELinux checks the
- * kernel's domain against the image's label, not ours. Android's policy lets
- * it at user storage (/sdcard, /data) but not at tmpfs or an unlabeled
- * filesystem such as a container's rootfs: the host then gets "unrecovered
- * read error" on every sector, and the only log is a dontaudit nobody sees.
- * So ask the policy itself, on any distro, instead of trusting a label list. */
-#define UA_STORAGE_LABEL "u:object_r:media_rw_data_file:s0"
-
-/* The kernel's own context, from kthreadd (kernel_t on Fedora, kernel on
- * Android). In a PID namespace /proc/2 is someone else; Android's name is
- * then the only safe guess, and elsewhere we do not ask. */
-static int kernel_context(char *out, size_t size, int android) {
-  char comm[32] = "";
-  if (read_file("/proc/2/comm", comm, sizeof(comm)) > 0 &&
-      !strncmp(comm, "kthreadd", 8) &&
-      read_file("/proc/2/attr/current", out, size) > 0) {
-    out[strcspn(out, "\n")] = '\0';
-    return 0;
-  }
-  if (!android)
-    return -1;
-  safe_strncpy(out, "u:r:kernel:s0", size);
-  return 0;
-}
-
-static int perm_bit(const char *cls, const char *perm) {
-  char p[96], v[16];
-  snprintf(p, sizeof(p), "/sys/fs/selinux/class/%s/perms/%s", cls, perm);
-  return read_file(p, v, sizeof(v)) > 0 ? atoi(v) : 0;
-}
-
-/* May the kernel read (and with rw, write) what fd is, as class cls ("file",
- * "blk_file")? 1 when it may or when there is nothing to ask. label gets the
- * object's label for the caller's message. */
-static int kernel_may(int fd, const char *cls, int rw, int android, char *label,
-                      size_t lsize) {
-  char kctx[256], q[600], ans[96], v[16], p[96];
-  label[0] = '\0';
-  /* The policy answers the same in permissive mode, so a denial only counts
-   * when it is enforced: not with SELinux permissive, nor in a permissive
-   * domain (the reply's flags). Labels can outlive SELinux (a kernel booted
-   * with it off still reads them from disk), so ask whether it is running,
-   * not whether a file has one. */
-  if (read_file("/sys/fs/selinux/enforce", v, sizeof(v)) <= 0 || v[0] == '0')
-    return 1;
-  ssize_t n = fgetxattr(fd, "security.selinux", label, lsize - 1);
-  if (n <= 0)
-    return 1;
-  label[n] = '\0';
-  snprintf(p, sizeof(p), "/sys/fs/selinux/class/%s/index", cls);
-  int idx = read_file(p, v, sizeof(v)) > 0 ? atoi(v) : 0;
-  int rd = perm_bit(cls, "read"), wr = perm_bit(cls, "write");
-  if (idx <= 0 || rd <= 0 || kernel_context(kctx, sizeof(kctx), android) < 0)
-    return 1;
-  int afd = open("/sys/fs/selinux/access", O_RDWR | O_CLOEXEC);
-  if (afd < 0)
-    return 1;
-  int len = snprintf(q, sizeof(q), "%s %s %d", kctx, label, idx), ok = 1;
-  if (write(afd, q, len) == len && (n = read(afd, ans, sizeof(ans) - 1)) > 0) {
-    unsigned long allowed = 0, flags = 0;
-    ans[n] = '\0';
-    /* allowed decided auditallow auditdeny seqno flags */
-    sscanf(ans, "%lx %*x %*x %*x %*u %lx", &allowed, &flags);
-    ok = (allowed >> (rd - 1)) & 1;
-    if (rw && wr > 0)
-      ok = ok && ((allowed >> (wr - 1)) & 1);
-    if (flags & 1) /* AVD_FLAGS_PERMISSIVE */
-      ok = 1;
-  }
-  close(afd);
-  return ok;
-}
-
-static void selinux_fix(int fd, const char *path, int rw, int android) {
-  char label[256];
-  if (kernel_may(fd, "file", rw, android, label, sizeof(label)))
-    return;
-  /* Android has one label every policy lets the kernel at; other distros do
-   * not, so there it is the user's call */
-  if (android && fsetxattr(fd, "security.selinux", UA_STORAGE_LABEL,
-                           sizeof(UA_STORAGE_LABEL), 0) == 0)
-    ua_log("Relabelled %s (%s -> %s) so the kernel may read it", path, label,
-           UA_STORAGE_LABEL);
-  else if (android)
-    ua_warn("%s is labelled %s, which Android's SELinux policy does not let "
-            "the kernel read; the host will see read errors (%s). Move it to "
-            "/sdcard or /data.",
-            path, label, strerror(errno));
-  else
-    ua_warn("SELinux does not let the kernel read %s (labelled %s); the host "
-            "will see read errors. Relabel it (chcon) or move it.",
-            path, label);
-}
-
-/* A loop device node: ueventd (or udev) makes it a moment after the kernel
- * creates the device, so wait for it before making one ourselves. The minor
- * comes from sysfs, since loop.max_part spaces them out. */
-static int loop_open(int n, char *dev, size_t size) {
-  for (int tries = 0; tries < 20; tries++) {
-    snprintf(dev, size, "/dev/block/loop%d", n);
-    if (access(dev, F_OK) != 0)
-      snprintf(dev, size, "/dev/loop%d", n);
-    int fd = open(dev, O_RDONLY | O_CLOEXEC);
-    if (fd >= 0 || errno != ENOENT)
-      return fd;
-    usleep(50000);
-  }
-  char p[64], v[32];
-  unsigned maj, min;
-  snprintf(p, sizeof(p), "/sys/block/loop%d/dev", n);
-  if (read_file(p, v, sizeof(v)) <= 0 || sscanf(v, "%u:%u", &maj, &min) != 2)
-    return -1;
-  snprintf(
-      dev, size,
-      access("/dev/block", F_OK) == 0 ? "/dev/block/loop%d" : "/dev/loop%d", n);
-  mknod(dev, S_IFBLK | 0600, makedev(maj, min));
-  return open(dev, O_RDONLY | O_CLOEXEC);
-}
-
-/* dvd mode: the image behind a read-only loop device with 2048-byte blocks.
- * f_mass_storage then reports 2048-byte sectors, the geometry a plain ISO's
- * UDF is laid out for, and disk mode has no CD-ROM size clamp. Autoclear
- * detaches the loop when its last user lets go: us right after the kernel
- * opens it, then the kernel on eject, swap or stop. */
-static int loop_attach(int fd, const char *name, char *dev, size_t size) {
-  int ctl = open("/dev/loop-control", O_RDWR | O_CLOEXEC);
-  if (ctl < 0) {
-    ua_error("dvd mode needs loop devices: /dev/loop-control: %s",
-             strerror(errno));
-    return -1;
-  }
-  for (int tries = 0; tries < 3; tries++) {
-    int n = ioctl(ctl, LOOP_CTL_GET_FREE);
-    int lfd = n < 0 ? -1 : loop_open(n, dev, size);
-    if (lfd < 0)
-      break;
-    if (ioctl(lfd, LOOP_SET_FD, fd) < 0) {
-      close(lfd);
-      if (errno == EBUSY)
-        continue; /* someone took it between GET_FREE and here */
-      break;
-    }
-    struct loop_info64 li;
-    memset(&li, 0, sizeof(li));
-    li.lo_flags = LO_FLAGS_AUTOCLEAR;
-    safe_strncpy((char *)li.lo_file_name, name, sizeof(li.lo_file_name));
-    if (ioctl(lfd, LOOP_SET_STATUS64, &li) < 0 ||
-        ioctl(lfd, LOOP_SET_BLOCK_SIZE, 2048UL) < 0) {
-      ua_error("Cannot give %s 2048-byte blocks: %s%s", dev, strerror(errno),
-               errno == EINVAL ? " (needs kernel 4.14 or newer)" : "");
-      ioctl(lfd, LOOP_CLR_FD, 0);
-      close(lfd);
-      close(ctl);
-      return -1;
-    }
-    close(ctl);
-    return lfd;
-  }
-  ua_error("Cannot set up a loop device for %s: %s", name, strerror(errno));
-  close(ctl);
-  return -1;
-}
-
-/* One LUN of a start: its image, open, and what the kernel will be given.
- * loop_fd is the loop device behind a dvd LUN, closed once the kernel holds
- * it. */
-struct load {
-  int fd, loop_fd, lun;
-  enum mode mode;
-  char name[PATH_MAX], path[64];
-};
-
-/* Everything about one image before the gadget changes: its mode, the size
- * checks, SELinux, the loop device behind dvd. The image arrives open. The
- * kernel gets /proc/self/fd/N: it follows the magic link to the file we
- * opened, wherever that lives in our mount namespace. name is only for
- * messages. */
-static int prepare(struct load *l, int android_gadget) {
-  snprintf(l->path, sizeof(l->path), "/proc/self/fd/%d", l->fd);
-  /* lseek works for block devices too, no BLKGETSIZE64 needed */
-  long long size = (long long)lseek(l->fd, 0, SEEK_END);
-  if (l->mode == MODE_AUTO) {
-    l->mode = detect_mode(l->fd);
-    if (l->mode == MODE_CDROM && size > CDROM_MAX_BYTES)
-      l->mode = MODE_DVD;
-  }
-
-  if (l->mode == MODE_CDROM && size >= 0 && size < CDROM_MIN_BYTES) {
-    ua_error("%s is too small for a CD-ROM (minimum 600 KB)", l->name);
-    return -1;
-  }
-  if (l->mode == MODE_CDROM && size > CDROM_MAX_BYTES)
-    ua_warn("%s is %.2f GB, but the kernel's CD-ROM emulation stops at 2.36 "
-            "GB unless it carries the DVD patch (kernel-patches/). "
-            "Otherwise the host reads a truncated disc; --mode dvd has no "
-            "limit.",
-            l->name, (double)size / 1e9);
-
-  struct stat st;
-  int have_st = fstat(l->fd, &st) == 0;
-  if (have_st && S_ISREG(st.st_mode))
-    selinux_fix(l->fd, l->name, l->mode == MODE_RW, android_gadget);
-
-  /* A block device served as is: the kernel thread reads it under the node's
-   * label, and no label is readable on every policy, so it cannot be fixed by
-   * relabelling the way a file can. Say why before the host sees a dead disk.
-   * Whether to serve it at all, mounted or not, is the user's call. */
-  char blabel[256];
-  if (have_st && S_ISBLK(st.st_mode) &&
-      !kernel_may(l->fd, "blk_file", l->mode == MODE_RW, android_gadget, blabel,
-                  sizeof(blabel))) {
-    ua_error("SELinux does not let the kernel %s %s (%s), so the host would "
-             "see only read errors",
-             l->mode == MODE_RW ? "read and write" : "read", l->name, blabel);
-    ua_log("To serve it anyway, set SELinux permissive by hand first: "
-           "setenforce 0");
-    return -1;
-  }
-
-  if (l->mode == MODE_DVD) {
-    char dev[32];
-    if ((l->loop_fd = loop_attach(l->fd, l->name, dev, sizeof(dev))) < 0)
-      return -1;
-    /* Fail closed: an unreadable LUN looks like a dead disk on the host */
-    char label[256];
-    if (!kernel_may(l->loop_fd, "blk_file", 0, android_gadget, label,
-                    sizeof(label))) {
-      ua_error("SELinux does not let the kernel read loop devices (%s), so "
-               "the host would see only read errors",
-               label);
-      if (android_gadget)
-        ua_log("The USB Arsenal module loads the rule at boot; without it, "
-               "run: ksud sepolicy patch \"allow kernel loop_device blk_file "
-               "{ open read getattr ioctl }\" (Magisk: magiskpolicy --live)");
-      return -1;
-    }
-    ua_debug("%s is %s with 2048-byte blocks", l->name, dev);
-    snprintf(l->path, sizeof(l->path), "/proc/self/fd/%d", l->loop_fd);
-  }
-  return 0;
 }
 
 /* One file behind two LUNs, either of them writable: the host caches each
@@ -509,24 +263,104 @@ static int serving(const char *ldir, const struct load *l) {
          (ro[0] == '0') == (l->mode == MODE_RW);
 }
 
-/* Every image is prepared first, so a bad one fails before the host sees
- * anything; then all of them load in one begin/commit, one replug however
- * many LUNs. Other LUNs already on the bus stay as they are. */
+/* Every image is prepared before the gadget is touched, so a bad one fails
+ * before the host sees anything. ldir gets each load's LUN directory. */
+static int prep_loads(const struct ua_gadget *g, struct load *ls, int n,
+                      char ldir[][PATH_MAX]) {
+  char fdir[PATH_MAX];
+  for (int i = 0; i < n; i++)
+    if (prepare(&ls[i], g->android_gadget) < 0)
+      return -1;
+  if (ua_gadget_func_dir(g, FUNC, fdir, sizeof(fdir)) < 0)
+    return -1;
+  for (int i = 0; i < n; i++)
+    if (lun_dir(fdir, ls[i].lun, ldir[i], PATH_MAX) < 0)
+      return -1;
+  return shared_rw(ls, n, fdir);
+}
+
+/* What a stage did, so it can be taken back: whether the function was there
+ * before, the LUNs it made, how far it got, and the load that failed */
+struct staged {
+  int existed, made[UA_LUNS], reached, failed;
+};
+
+/* Leave nothing of a stage behind: LUNs it made go, LUNs it loaded that were
+ * already there come back empty, their old medium having gone out first. The
+ * one that failed kept or got back its old medium (lun_load). Other LUNs and
+ * functions stay. */
+static void unstage_loads(struct ua_gadget *g, char ldir[][PATH_MAX],
+                          const struct staged *st) {
+  if (!st->existed)
+    ua_gadget_remove(g, FUNC);
+  else
+    for (int i = st->reached - 1; i >= 0; i--)
+      if (st->made[i])
+        rmdir(ldir[i]);
+      else if (i != st->failed)
+        lun_eject(ldir[i]);
+}
+
+/* Between begin and commit: the function, the LUNs it lacks, and every
+ * medium. A failure takes back what it did. */
+static int stage_loads(struct ua_gadget *g, const struct load *ls, int n,
+                       char ldir[][PATH_MAX], struct staged *st) {
+  char fdir[PATH_MAX];
+  int unlinked = 0;
+  if (ua_gadget_func_dir(g, FUNC, fdir, sizeof(fdir)) < 0)
+    return -1;
+  memset(st, 0, sizeof(*st));
+  st->existed = access(fdir, F_OK) == 0;
+  st->failed = -1;
+  if (ua_gadget_add(g, FUNC, fdir, sizeof(fdir)) < 0)
+    goto fail;
+  for (int i = 0; i < n; i++) {
+    /* lun.0 comes with the function; the rest are made on demand, and only
+     * while the function is out of every config (EBUSY otherwise) */
+    if (ls[i].lun > 0 && access(ldir[i], F_OK) != 0) {
+      if (!unlinked++)
+        ua_gadget_unlink(g, FUNC);
+      if (mkdir(ldir[i], 0755) < 0) {
+        ua_error("Cannot create LUN %d: %s", ls[i].lun, strerror(errno));
+        goto fail;
+      }
+      st->made[i] = 1;
+    }
+    st->reached = i + 1;
+    int r = lun_load(ldir[i], ls[i].path, ls[i].name, ls[i].mode, 1);
+    if (r < 0) {
+      if (r == -EBUSY)
+        ua_error("The host still holds the drive locked (EBUSY)");
+      st->failed = i;
+      goto fail;
+    }
+  }
+  return 0;
+
+fail:
+  unstage_loads(g, ldir, st);
+  return -1;
+}
+
+static void serve_loads(const struct load *ls, int n) {
+  for (int i = 0; i < n; i++)
+    ua_log("Serving %s as a %s on LUN %d", ls[i].name,
+           ls[i].mode == MODE_CDROM ? "CD-ROM"
+           : ls[i].mode == MODE_DVD ? "read-only disk with 2048-byte sectors"
+           : ls[i].mode == MODE_RW  ? "writable disk"
+                                    : "read-only disk",
+           ls[i].lun);
+}
+
+/* All of them load in one begin/commit, one replug however many LUNs. Other
+ * LUNs already on the bus stay as they are. */
 static int do_start(struct load *ls, int n) {
   struct ua_gadget g;
-  if (ua_gadget_open(&g) < 0 || ua_check_requirements(&g, UA_NEED_STORAGE) < 0)
-    return UA_EXIT_FAIL;
-  for (int i = 0; i < n; i++)
-    if (prepare(&ls[i], g.android_gadget) < 0)
-      return UA_EXIT_FAIL;
-
-  char fdir[PATH_MAX], ldir[UA_LUNS][PATH_MAX];
-  if (ua_gadget_func_dir(&g, FUNC, fdir, sizeof(fdir)) < 0)
-    return UA_EXIT_FAIL;
-  for (int i = 0; i < n; i++)
-    if (lun_dir(fdir, ls[i].lun, ldir[i], sizeof(ldir[i])) < 0)
-      return UA_EXIT_FAIL;
-  if (shared_rw(ls, n, fdir) < 0)
+  struct staged st;
+  char ldir[UA_LUNS][PATH_MAX];
+  if (ua_gadget_open(&g) < 0 ||
+      ua_check_requirements(&g, UA_NEED_STORAGE) < 0 ||
+      prep_loads(&g, ls, n, ldir) < 0)
     return UA_EXIT_FAIL;
 
   /* Images for LUNs already on the bus, each in the same mode as its LUN: a
@@ -556,7 +390,7 @@ static int do_start(struct load *ls, int n) {
                mode_names[ls[i].mode]);
         continue;
       }
-      r = lun_load(ldir[i], ls[i].path, ls[i].mode, 0);
+      r = lun_load(ldir[i], ls[i].path, ls[i].name, ls[i].mode, 0);
       if (r == 0)
         ua_log("LUN %d now holds %s (%s)", ls[i].lun, ls[i].name,
                mode_names[ls[i].mode]);
@@ -569,59 +403,16 @@ static int do_start(struct load *ls, int n) {
     ua_debug("host holds the medium lock, rebinding to release it");
   }
 
-  int existed = access(fdir, F_OK) == 0, made[UA_LUNS] = {0}, unlinked = 0,
-      reached = 0, failed = -1;
   if (ua_gadget_begin(&g) < 0)
     return UA_EXIT_FAIL;
-  if (ua_gadget_add(&g, FUNC, fdir, sizeof(fdir)) < 0)
-    goto fail;
-  for (int i = 0; i < n; i++) {
-    /* lun.0 comes with the function; the rest are made on demand, and only
-     * while the function is out of every config (EBUSY otherwise) */
-    if (ls[i].lun > 0 && access(ldir[i], F_OK) != 0) {
-      if (!unlinked++)
-        ua_gadget_unlink(&g, FUNC);
-      if (mkdir(ldir[i], 0755) < 0) {
-        ua_error("Cannot create LUN %d: %s", ls[i].lun, strerror(errno));
-        goto fail;
-      }
-      made[i] = 1;
-    }
-    reached = i + 1;
-    int r = lun_load(ldir[i], ls[i].path, ls[i].mode, 1);
-    if (r < 0) {
-      if (r == -EBUSY)
-        ua_error("The host still holds the drive locked (EBUSY)");
-      failed = i;
-      goto fail;
-    }
+  if (stage_loads(&g, ls, n, ldir, &st) < 0) {
+    ua_gadget_commit(&g);
+    return UA_EXIT_FAIL;
   }
   if (ua_gadget_commit(&g) < 0)
     return UA_EXIT_FAIL;
-  for (int i = 0; i < n; i++)
-    ua_log("Serving %s as a %s on LUN %d", ls[i].name,
-           ls[i].mode == MODE_CDROM ? "CD-ROM"
-           : ls[i].mode == MODE_DVD ? "read-only disk with 2048-byte sectors"
-           : ls[i].mode == MODE_RW  ? "writable disk"
-                                    : "read-only disk",
-           ls[i].lun);
+  serve_loads(ls, n);
   return UA_EXIT_OK;
-
-fail:
-  /* Leave nothing of this call behind: LUNs it made go, LUNs it loaded
-   * that were already there come back empty, their old medium having gone
-   * out first. The one that failed kept or got back its old medium
-   * (lun_load). Other LUNs and functions stay live. */
-  if (!existed)
-    ua_gadget_remove(&g, FUNC);
-  else
-    for (int i = reached - 1; i >= 0; i--)
-      if (made[i])
-        rmdir(ldir[i]);
-      else if (i != failed)
-        lun_eject(ldir[i]);
-  ua_gadget_commit(&g);
-  return UA_EXIT_FAIL;
 }
 
 /* Eject every LUN in mask. Those a host has locked all go out in one
@@ -731,18 +522,93 @@ static void close_loads(struct load *ls, int n) {
   }
 }
 
-/* Start what was opened, and record the LUNs that now run */
-static int start_loads(struct load *ls, int n) {
-  int r = do_start(ls, n);
+/* Close what was opened, and on success record the LUNs that now run */
+static void loads_done(struct load *ls, int n, int ok) {
   close_loads(ls, n);
-  if (r == UA_EXIT_OK) {
+  if (ok) {
     unsigned mask = 0;
     for (int i = 0; i < n; i++)
       mask |= 1u << ls[i].lun;
     ua_running_take(UA_FN_STORAGE, mask);
   }
+}
+
+static int start_loads(struct load *ls, int n) {
+  int r = do_start(ls, n);
+  loads_done(ls, n, r == UA_EXIT_OK);
   return r;
 }
+
+/* Every LUN the setup holds, opened; -1 when one fails or there is none */
+static int setup_loads(struct load *ls) {
+  struct ua_setup s;
+  int n = 0;
+  ua_setup_load(&s);
+  for (int lun = 0; lun < UA_LUNS; lun++) {
+    if (!s.lun[lun][0])
+      continue;
+    if (load_from_spec(&ls[n], lun, s.lun[lun]) < 0) {
+      close_loads(ls, n);
+      return -1;
+    }
+    n++;
+  }
+  if (!n) {
+    ua_error("Nothing set up for storage");
+    ua_log("Give an IMAGE, or: " UA_NAME
+           " setup set storage_lun0=auto:/path/to/image.iso");
+    return -1;
+  }
+  return n;
+}
+
+static void load_inquiry(void) {
+  struct ua_config cfg;
+  ua_config_active(&cfg);
+  safe_strncpy(inquiry, cfg.storage_inquiry, sizeof(inquiry));
+}
+
+/* Storage's part of `start`: the setup's LUNs, held from prep to serve */
+static struct load part_ls[UA_LUNS];
+static char part_ldir[UA_LUNS][PATH_MAX];
+static struct staged part_st;
+static int part_n;
+
+static int part_prep(struct ua_gadget *g) {
+  if (ua_gadget_has(g, FUNC) && ua_gadget_live(g))
+    return 0;
+  load_inquiry();
+  if ((part_n = setup_loads(part_ls)) < 0)
+    return -1;
+  if (prep_loads(g, part_ls, part_n, part_ldir) < 0) {
+    close_loads(part_ls, part_n);
+    return -1;
+  }
+  return UA_DO_STAGE | UA_DO_SERVE;
+}
+
+static int part_stage(struct ua_gadget *g) {
+  if (stage_loads(g, part_ls, part_n, part_ldir, &part_st) == 0)
+    return 0;
+  close_loads(part_ls, part_n);
+  return -1;
+}
+
+static void part_unstage(struct ua_gadget *g) {
+  unstage_loads(g, part_ldir, &part_st);
+  close_loads(part_ls, part_n);
+}
+
+static int part_serve(struct ua_gadget *g) {
+  (void)g;
+  serve_loads(part_ls, part_n);
+  loads_done(part_ls, part_n, 1);
+  return 0;
+}
+
+const struct ua_part ua_storage_part = {
+    "storage", UA_NEED_STORAGE, part_prep, part_stage, part_unstage, part_serve,
+};
 
 /* Bring the drives to the setup, deciding against the kernel: a LUN the
  * setup dropped is ejected in place, one whose setup changed since it started
@@ -1004,7 +870,7 @@ int ua_cmd_storage(int argc, char **argv) {
     return r;
   struct ua_config cfg;
   ua_config_active(&cfg);
-  safe_strncpy(inquiry, cfg.storage_inquiry, sizeof(inquiry));
+  load_inquiry();
   if (!strcmp(a.action, "start")) {
     struct load ls[UA_LUNS];
     struct ua_setup s;
@@ -1012,21 +878,8 @@ int ua_cmd_storage(int argc, char **argv) {
     ua_setup_load(&s);
     if (!a.nimg) {
       /* A bare start runs the setup */
-      for (int lun = 0; lun < UA_LUNS; lun++) {
-        if (!s.lun[lun][0])
-          continue;
-        if (load_from_spec(&ls[n], lun, s.lun[lun]) < 0) {
-          close_loads(ls, n);
-          return UA_EXIT_FAIL;
-        }
-        n++;
-      }
-      if (!n) {
-        ua_error("Nothing set up for storage");
-        ua_log("Give an IMAGE, or: " UA_NAME
-               " setup set storage_lun0=auto:/path/to/image.iso");
+      if ((n = setup_loads(ls)) < 0)
         return UA_EXIT_FAIL;
-      }
       return start_loads(ls, n);
     }
     for (; n < a.nimg; n++) {

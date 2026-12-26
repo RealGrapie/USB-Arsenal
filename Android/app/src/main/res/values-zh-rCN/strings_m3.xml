@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Only the Material 3 fork uses these; apart from strings.xml so upstream merges cleanly -->
+    <string name="m3_mode_system">跟随系统</string>
+    <string name="m3_mode_light">浅色</string>
+    <string name="m3_mode_dark">深色</string>
+    <string name="m3_mode_amoled">AMOLED</string>
+    <string name="m3_colours">配色</string>
+    <string name="m3_palette_wallpaper">壁纸</string>
+    <string name="m3_palette_ocean">海洋蓝</string>
+    <string name="m3_palette_violet">紫罗兰</string>
+    <string name="m3_palette_rose">玫瑰红</string>
+    <string name="m3_drive_empty">空</string>
+</resources>

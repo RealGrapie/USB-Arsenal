@@ -15,6 +15,8 @@
 
 #define KBD UA_F_KBD
 #define MOUSE UA_F_MOUSE
+/* f_hid's own high and super speed bInterval, 1 ms, on every kernel it ships */
+#define HID_INTERVAL 4
 
 /* Standard boot keyboard: modifiers, reserved, 6 keycodes, 5 LED outputs.
  * 8-byte input report. */
@@ -106,12 +108,6 @@ static int setup_fn(struct ua_gadget *g, const struct hid_fn *f, int *created,
   char dir[PATH_MAX], ip[PATH_MAX];
   ua_gadget_func_dir(g, f->func, dir, sizeof(dir));
   snprintf(ip, sizeof(ip), "%s/interval", dir);
-  /* No interval asked is the kernel's default, and only a fresh function has
-   * it: one a crash left behind holds the last start's value, and no value
-   * written means "default" everywhere (0 is our patch's default, but
-   * mainline's own attribute takes it as bInterval 0, which hosts drop) */
-  if (!interval && access(ip, F_OK) == 0)
-    ua_gadget_remove(g, f->func);
   *created = access(dir, F_OK) != 0;
   if (ua_gadget_add(g, f->func, dir, sizeof(dir)) < 0)
     return -1;
@@ -127,16 +123,18 @@ static int setup_fn(struct ua_gadget *g, const struct hid_fn *f, int *created,
   }
   /* The interrupt endpoint's bInterval is set by the kernel's f_hid, not the
    * report descriptor. Stock f_hid hardcodes it (1 ms at high speed); our patch
-   * and mainline (6.x) add a writable "interval" attribute, so write it when
-   * one was asked and it is there, and fall back with a note when it is not */
-  if (!interval)
-    return 0;
+   * and mainline (6.x) add a writable "interval" attribute. Where it is there,
+   * every function gets a value on every start, the default included: the
+   * first patch kept the last bind's value in descriptors every f_hid shares,
+   * so writing nothing (or 0) gave the mouse and the "default" whatever ran
+   * before, and mainline takes 0 as a real bInterval 0, which hosts drop */
   if (access(ip, F_OK) != 0) {
-    ua_warn("This kernel has no f_hid 'interval' control; --interval needs the "
-            "USB Arsenal f_hid patch. Using the kernel default.");
+    if (interval)
+      ua_warn("This kernel has no f_hid 'interval' control; --interval needs "
+              "the USB Arsenal f_hid patch. Using the kernel default.");
   } else {
     char v[8];
-    int n = snprintf(v, sizeof(v), "%u", interval);
+    int n = snprintf(v, sizeof(v), "%u", interval ? interval : HID_INTERVAL);
     if (write_attr_buf(dir, "interval", v, (size_t)n) < 0) {
       ua_error("Cannot set the %s poll interval: %s", f->label,
                strerror(errno));
@@ -382,6 +380,38 @@ static gid_t parse_group(const char *s, int *ok) {
   return gr ? gr->gr_gid : 0;
 }
 
+static int hid_runs(const struct ua_gadget *g) {
+  return ua_gadget_has(g, KBD) && ua_gadget_has(g, MOUSE) && ua_gadget_live(g);
+}
+
+/* Take out the functions a stage made; ones that were there stay */
+static void unstage_fns(struct ua_gadget *g, const int created[2]) {
+  for (size_t i = 0; i < 2; i++)
+    if (created[i])
+      ua_gadget_remove(g, fns[i].func);
+}
+
+/* Between begin and commit: both functions, configured. The interval is
+ * about typing speed, so it rides on the keyboard only. A failure takes out
+ * what this call made. */
+static int stage_fns(struct ua_gadget *g, unsigned interval, int created[2]) {
+  created[0] = created[1] = 0;
+  for (size_t i = 0; i < 2; i++)
+    if (setup_fn(g, &fns[i], &created[i], i == 0 ? interval : 0) < 0) {
+      unstage_fns(g, created);
+      return -1;
+    }
+  return 0;
+}
+
+/* After the bind: the nodes, with their access, and the record */
+static int serve_fns(const struct ua_gadget *g) {
+  if (apply_perm(g, 1) < 0)
+    return -1;
+  ua_running_take(UA_FN_HID, 0);
+  return 0;
+}
+
 static int do_start(mode_t perm, gid_t gid, int perm_given, unsigned interval) {
   struct ua_gadget g;
   if (ua_gadget_open(&g) < 0 || ua_check_requirements(&g, UA_NEED_HID) < 0)
@@ -390,21 +420,14 @@ static int do_start(mode_t perm, gid_t gid, int perm_given, unsigned interval) {
   /* Saved before commit, which re-applies it after the bind */
   if (perm_given)
     save_perm(perm, gid);
-  if (!(ua_gadget_has(&g, KBD) && ua_gadget_has(&g, MOUSE) &&
-        ua_gadget_live(&g))) {
-    int created[2] = {0, 0};
+  if (!hid_runs(&g)) {
+    int created[2];
     if (ua_gadget_begin(&g) < 0)
       return UA_EXIT_FAIL;
-    /* The interval is about typing speed, so it rides on the keyboard only. */
-    for (size_t i = 0; i < 2; i++)
-      if (setup_fn(&g, &fns[i], &created[i], i == 0 ? interval : 0) < 0) {
-        /* Undo only what this call made */
-        for (size_t j = 0; j <= i; j++)
-          if (created[j])
-            ua_gadget_remove(&g, fns[j].func);
-        ua_gadget_commit(&g);
-        return UA_EXIT_FAIL;
-      }
+    if (stage_fns(&g, interval, created) < 0) {
+      ua_gadget_commit(&g);
+      return UA_EXIT_FAIL;
+    }
     if (ua_gadget_commit(&g) < 0)
       return UA_EXIT_FAIL;
   } else if (interval) {
@@ -421,11 +444,33 @@ static int do_start(mode_t perm, gid_t gid, int perm_given, unsigned interval) {
       return UA_EXIT_FAIL;
     }
   }
-  if (apply_perm(&g, 1) < 0)
-    return UA_EXIT_FAIL;
-  ua_running_take(UA_FN_HID, 0);
-  return UA_EXIT_OK;
+  return serve_fns(&g) < 0 ? UA_EXIT_FAIL : UA_EXIT_OK;
 }
+
+/* HID's part of `start`: the setup's interval, the access in force */
+static unsigned part_interval;
+static int part_created[2];
+
+static int part_prep(struct ua_gadget *g) {
+  struct ua_setup s;
+  if (hid_runs(g))
+    return 0;
+  ua_setup_load(&s);
+  part_interval = s.hid_interval;
+  return UA_DO_STAGE | UA_DO_SERVE;
+}
+
+static int part_stage(struct ua_gadget *g) {
+  return stage_fns(g, part_interval, part_created);
+}
+
+static void part_unstage(struct ua_gadget *g) { unstage_fns(g, part_created); }
+
+static int part_serve(struct ua_gadget *g) { return serve_fns(g); }
+
+const struct ua_part ua_hid_part = {
+    "hid", UA_NEED_HID, part_prep, part_stage, part_unstage, part_serve,
+};
 
 static int do_stop(void) {
   struct ua_gadget g;
@@ -485,10 +530,9 @@ void ua_status_hid(const struct ua_gadget *g, int json) {
     if (find_node(g, fns[i].func, node, sizeof(node), 1) < 0)
       node[0] = '\0';
     if (json) {
-      /* The poll interval the function runs with: what the patched f_hid's
-       * attribute holds (0 for its default, 1 ms), or -1 where the kernel
-       * has no control for it (stock f_hid), so a client shows what the host
-       * gets */
+      /* The poll interval the function runs with: what f_hid's attribute
+       * holds, which every start writes, or -1 where the kernel has no
+       * control for it (stock f_hid), so a client shows what the host gets */
       char dir[PATH_MAX], p[PATH_MAX + 16], v[16] = "";
       long interval = -1;
       if (ua_gadget_func_dir(g, fns[i].func, dir, sizeof(dir)) == 0) {

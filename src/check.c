@@ -14,11 +14,6 @@
 
 #define PROBE_GADGET "ua_probe"
 
-/* Not a "ua" instance: a probe left behind by a crash must never look like
- * one of ours and get linked into a gadget.
- * 1 if the kernel can create a <type> function (and, if attr is given, that
- * function has that attribute). Probes inside the gadget we would use, or a
- * throwaway one when ours does not exist yet. */
 /* Samsung's f_ncm (CONFIG_USB_ANDROID_SAMSUNG_COMPOSITE, every 4.x tree we
  * have) hangs a terminal_version attribute on the shared android0 device
  * for each NCM instance. A second instance fails to add it, and the error
@@ -37,6 +32,9 @@ int ua_ncm_unsafe(void) {
          access("/sys/class/android_usb/android0/ncm_instances", F_OK) != 0;
 }
 
+/* 1 if the kernel can create a <type> function (and, if attr is given, that
+ * function has that attribute). Probes inside the gadget we would use, or a
+ * throwaway one when ours does not exist yet. */
 int ua_probe_function(const struct ua_gadget *g, const char *type,
                       const char *attr) {
   char root[PATH_MAX], fdir[PATH_MAX], a[PATH_MAX];
@@ -54,6 +52,8 @@ int ua_probe_function(const struct ua_gadget *g, const char *type,
       return 0;
     temp = 1;
   }
+  /* Not a "ua" instance: a probe left behind by a crash must never look like
+   * one of ours and get linked into a gadget. */
   if (snprintf(fdir, sizeof(fdir), "%s/functions/%s.arsenal_probe", root,
                type) >= (int)sizeof(fdir))
     goto out;
@@ -212,8 +212,15 @@ int ua_cmd_check(int argc, char **argv) {
     /* A line that needs a function is reported only with that function; the
      * JSON keeps its key, as 0 */
     int ms = ua_probe_function(&g, "mass_storage", NULL);
+    /* Android's instance registered the one android_usb/f_mass_storage device
+     * the kernel allows, so a second instance fails in device_create() */
     line("mass_storage", ms, 0, "mass_storage",
-         "CONFIG_USB_CONFIGFS_MASS_STORAGE; needed by 'storage' (and CD-ROM)");
+         !ms && access("/sys/class/android_usb/f_mass_storage", F_OK) == 0
+             ? "Android's gadget holds the only f_mass_storage device this "
+               "kernel allows; the f_mass_storage patch in kernel-patches/ "
+               "shares it"
+             : "CONFIG_USB_CONFIGFS_MASS_STORAGE; needed by 'storage' (and "
+               "CD-ROM)");
     if (ms > 0 || json_mode)
       line("cdrom",
            ms > 0 && ua_probe_function(&g, "mass_storage", "lun.0/cdrom"), 0,
@@ -232,7 +239,7 @@ int ua_cmd_check(int argc, char **argv) {
       line("ncm", -1, 0,
            "ncm (unsafe on this Samsung kernel; tether uses rndis)",
            "Another NCM instance would make f_ncm destroy android0 and the "
-           "kernel BUG. The kernel fix (docs/kernel-requirements.md) adds "
+           "kernel BUG. The kernel fix (kernel-patches/) adds "
            "android0/ncm_instances, and NCM is used again once it is "
            "there.");
     else

@@ -1,6 +1,8 @@
 package com.usbarsenal.app.ui
 
 import android.content.Context
+import android.icu.text.ListFormatter
+import androidx.annotation.StringRes
 import androidx.activity.compose.BackHandler
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -15,6 +17,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.core.content.edit
+import com.usbarsenal.app.R
+import com.usbarsenal.app.plural
+import com.usbarsenal.app.str
 import com.usbarsenal.app.backend.Backend
 import com.usbarsenal.app.backend.BackendState
 import com.usbarsenal.app.backend.CHANGE_TIMEOUT_MS
@@ -51,28 +56,51 @@ import kotlinx.coroutines.launch
 data class Fault(val where: Fn?, val message: String, val identity: Boolean = false)
 
 // The command running, as typed after `usb-arsenal`, for which function, whether it stops it,
-// and what it does in a few words (the bottom bar's line; the typed one goes to the log)
-data class Busy(val fn: Fn?, val typed: String, val stopping: Boolean, val says: String = typed)
+// and what it does in a few words (the bottom bar's line; the typed one goes to the log);
+// [fns] are the rows it starts or stops, every one a `start` names; [keepsLink]: a change the
+// backend said it makes without a replug, decided as it starts so the bar never changes its mind
+data class Busy(val fn: Fn?, val typed: String, val stopping: Boolean, val says: String = typed, val fns: Set<Fn> = setOfNotNull(fn), val keepsLink: Boolean = false)
+
+// Whole phrases, so a translation can inflect the function's name
+private val SAYS = mapOf(
+    "storage start" to R.string.gadget_says_storage_start,
+    "storage apply" to R.string.gadget_says_storage_apply,
+    "storage stop" to R.string.gadget_says_storage_stop,
+    "tether start" to R.string.gadget_says_tether_start,
+    "tether apply" to R.string.gadget_says_tether_apply,
+    "tether stop" to R.string.gadget_says_tether_stop,
+    "hid start" to R.string.gadget_says_hid_start,
+    "hid apply" to R.string.gadget_says_hid_apply,
+    "hid stop" to R.string.gadget_says_hid_stop,
+)
+
+// The functions a `start` names, in Home's order
+private fun named(args: List<String>) = Fn.entries.filter { it.name.lowercase() in args.drop(1) }
 
 // A command in a few words. Read from its first two words, never from a path after them
 fun says(args: List<String>): String {
     val what = args.firstOrNull().orEmpty()
     val verb = args.getOrNull(1)
-    val name = if (what == "hid") "HID" else what
     return when {
-        what == "stop" -> "stopping everything"
-        what == "identity" && verb == "unset" -> "back to built-in identity"
-        what == "identity" -> "switching identity"
-        verb == "eject" -> "ejecting a drive"
-        verb == "start" -> "starting $name"
-        verb == "apply" -> "applying $name"
-        verb == "stop" -> "stopping $name"
-        else -> args.joinToString(" ")
+        what == "stop" -> str(R.string.gadget_says_stop_all)
+        // The list in the language's own form ("storage, tether and HID"); ICU ListFormatter is API 26, our minSdk
+        what == "start" -> str(R.string.gadget_says_start, ListFormatter.getInstance().format(named(args).map { str(it.saysRes) }))
+        what == "identity" && verb == "unset" -> str(R.string.gadget_says_identity_unset)
+        what == "identity" -> str(R.string.gadget_says_identity_set)
+        verb == "eject" -> str(R.string.gadget_says_eject)
+        else -> SAYS["$what $verb"]?.let { str(it) } ?: args.joinToString(" ")
     }
 }
 
 // The functions Home lists, in its order; [prefix] is their keys' in the setup
-enum class Fn(val label: String, val prefix: String) { STORAGE("Storage", "storage_"), TETHER("Tether", "tether_"), HID("HID", "hid_") }
+// [saysRes] is its name inside a sentence (`starting storage, tether and HID`)
+enum class Fn(@StringRes val labelRes: Int, val prefix: String, @StringRes val saysRes: Int) {
+    STORAGE(R.string.gadget_fn_storage, "storage_", R.string.gadget_says_name_storage),
+    TETHER(R.string.gadget_fn_tether, "tether_", R.string.gadget_says_name_tether),
+    HID(R.string.gadget_fn_hid, "hid_", R.string.gadget_says_name_hid);
+
+    val label: String get() = str(labelRes)
+}
 
 // What a log on screen keeps; the file keeps the rest, and the cache the newest few hundred
 const val LOG_KEEP = 2_000
@@ -127,6 +155,10 @@ object Gadget {
 
     // An apply at work, so Back does not ask again meanwhile
     var applying by mutableStateOf<Fn?>(null)
+
+    // What Home's switches picked while Android holds the port, for one `start` of all of them.
+    // A selection for one command, not a setup: kept for as long as the app runs
+    var picked by mutableStateOf(emptySet<Fn>())
     var fault by mutableStateOf<Fault?>(null)
 
     // The backend's log as last read: every run, the app's or a shell's, and tether's daemon
@@ -204,7 +236,7 @@ object Gadget {
             batch.forEach { (k, v) -> if (edits[k] == v) edits.remove(k) }
             Cache.edits = edits
         } else {
-            fault = Fault(null, r.err.lastOrNull()?.let(::plain) ?: "[-] setup set failed (exit ${r.code})")
+            fault = Fault(null, r.err.lastOrNull()?.let(::plain) ?: ("[-] " + str(R.string.gadget_setup_set_failed, r.code)))
             if (r.err.isEmpty()) note(fault!!.message)
             fails++
             // Refused, they are dropped: the setup stays what the backend holds, and a batch it
@@ -284,14 +316,17 @@ object Gadget {
     fun run(fn: Fn?, vararg args: String, quiet: Boolean = false, onDone: (Boolean) -> Unit = {}): Boolean {
         if (busy != null) {
             // Refused, as a tap that lands in the beat before the keys are held: say so
-            fault = Fault(fn, "[-] Another command is running", identity = args.firstOrNull() == "identity")
+            fault = Fault(fn, "[-] " + str(R.string.gadget_another_running), identity = args.firstOrNull() == "identity")
             note(fault!!.message)
             fails++
             return false
         }
         val typed = args.joinToString(" ")
         // `stop` and `<function> stop`; never read from the typed line, whose path could end in it
-        if (!quiet) busy = Busy(fn, typed, stopping = args.firstOrNull() == "stop" || args.getOrNull(1) == "stop", says = says(args.toList()))
+        val fns = if (args.firstOrNull() == "start") named(args.toList()).toSet() else setOfNotNull(fn)
+        // An edit not sent yet could make it replug, so only a setup the backend has judged counts
+        val keepsLink = typed == "tether apply" && status?.replug?.get("tether") == false && !unsent(Fn.TETHER)
+        if (!quiet) busy = Busy(fn, typed, stopping = args.firstOrNull() == "stop" || args.getOrNull(1) == "stop", says = says(args.toList()), fns = fns, keepsLink = keepsLink)
         fault = null
         scope.launch {
             // The setup lands before the command that may start from it
@@ -301,8 +336,8 @@ object Gadget {
             if (!r.ok) {
                 // The backend logged what it said itself; what it could not say is noted here
                 val why = when {
-                    r.timedOut -> "[-] Timed out (${CHANGE_TIMEOUT_MS / 1000}s)".also(::note)
-                    else -> r.err.lastOrNull()?.let(::plain) ?: "[-] Failed (exit ${r.code})".also(::note)
+                    r.timedOut -> ("[-] " + str(R.string.gadget_timed_out_after, CHANGE_TIMEOUT_MS / 1000)).also(::note)
+                    else -> r.err.lastOrNull()?.let(::plain) ?: ("[-] " + str(R.string.common_failed_exit, r.code)).also(::note)
                 }
                 fault = Fault(fn, why, identity = args.firstOrNull() == "identity")
                 fails++
@@ -321,9 +356,21 @@ object Gadget {
 // not sent yet counts while the function runs
 fun pending(fn: Fn) = Gadget.status?.pending?.get(fn.name.lowercase()) == true || (Gadget.status.isOn(fn) && Gadget.unsent(fn))
 
-// Start a function with its setup, or stop it
-fun flip(fn: Fn, on: Boolean, onDone: (Boolean) -> Unit = {}) {
-    Gadget.run(fn, fn.name.lowercase(), if (on) "start" else "stop", onDone = onDone)
+// While Android holds the port a flip only picks: every function picked starts in one bind,
+// as adding one later replugs the host. Bound, it starts or stops the function at once
+fun flip(fn: Fn, on: Boolean) {
+    val bound = Gadget.status?.bound ?: return
+    if (!bound) {
+        Gadget.picked = if (on) Gadget.picked + fn else Gadget.picked - fn
+        return
+    }
+    Gadget.run(fn, fn.name.lowercase(), if (on) "start" else "stop")
+}
+
+// Every picked function with its setup, in one bind; the picks go once it has run
+fun startPicked(picked: Set<Fn>) {
+    val names = Fn.entries.filter { it in picked }.map { it.name.lowercase() }
+    Gadget.run(null, "start", *names.toTypedArray()) { ok -> if (ok) Gadget.picked = emptySet() }
 }
 
 // The setup back to what runs, so nothing waits any more
@@ -341,11 +388,20 @@ fun apply(fn: Fn) {
 // nothing picked: that stops it
 fun canApply(fn: Fn) = Gadget.busy == null && !Gadget.backend.holds() && (startable(fn) || fn == Fn.STORAGE)
 
-// What applying does, for the sheet that asks: the consequence on the host
-private fun applyNote(fn: Fn) = when (fn) {
-    Fn.STORAGE -> "The host still sees the drives as they were. Apply loads your changes, and may reconnect every drive; Discard puts your picks back."
-    Fn.TETHER -> "Tether still runs as it was. Apply reconnects the gadget, every drive and function with it, for a moment; Discard puts your settings back."
-    Fn.HID -> "HID still runs as it was. Apply reconnects the gadget, every drive and function with it, for a moment."
+// What applying does, for the sheet that asks: the consequence on the host, which with a drive
+// served is a system it booted from one stopping
+private fun applyNote(fn: Fn): String {
+    val drives = Gadget.status.drives()
+    return str(when (fn) {
+        Fn.STORAGE -> R.string.gadget_apply_note_storage
+        // The backend says whether this change replugs; an edit it has not seen yet says it may
+        Fn.TETHER -> when {
+            Gadget.status?.replug?.get("tether") == false && !Gadget.unsent(Fn.TETHER) -> R.string.gadget_apply_note_tether_link
+            drives -> R.string.gadget_apply_note_tether_drives
+            else -> R.string.gadget_apply_note_tether
+        }
+        Fn.HID -> if (drives) R.string.gadget_apply_note_hid_drives else R.string.gadget_apply_note_hid
+    })
 }
 
 /*
@@ -371,19 +427,19 @@ fun NotAppliedSheet(pending: Boolean, note: String, canApply: Boolean, onDiscard
         onDismiss = { asking = false },
         entry = discardKey,
         footer = {
-            Key("Discard", Modifier.weight(1f).focusRequester(discardKey)) {
+            Key(str(R.string.common_discard), Modifier.weight(1f).focusRequester(discardKey)) {
                 asking = false
                 onDiscard()
                 back()
             }
-            Key("Apply", Modifier.weight(1f), primary = true, enabled = canApply) {
+            Key(str(R.string.common_apply), Modifier.weight(1f), primary = true, enabled = canApply) {
                 asking = false
                 onApply()
                 back()
             }
         },
     ) {
-        Title("Not applied")
+        Title(str(R.string.gadget_not_applied))
         Note(note)
     }
 }
@@ -414,50 +470,68 @@ fun GadgetStatus?.isOn(fn: Fn) = this != null && when (fn) {
     Fn.HID -> hid.isNotEmpty()
 }
 
+// A drive the host may be running from: a replug then stops a system it booted from one
+fun GadgetStatus?.drives() = this != null && bound && storage.any { it.file.isNotEmpty() }
+
 /*
  * A row's two status lines: live facts while on, what the function does while off (the
  * switch already says off), why while the kernel lacks it, and the command while it runs.
  */
-fun rowLines(fn: Fn, status: GadgetStatus?, caps: Capabilities?, busy: Busy?): Pair<String, String> {
+fun rowLines(fn: Fn, status: GadgetStatus?, caps: Capabilities?, busy: Busy?, picked: Boolean = false): Pair<String, String> {
     if (!caps.has(fn)) {
         return when (fn) {
-            Fn.STORAGE -> "no mass storage in this kernel" to "CONFIG_USB_CONFIGFS_MASS_STORAGE"
-            Fn.TETHER -> "no ncm or rndis in this kernel" to "CONFIG_USB_CONFIGFS_NCM"
-            Fn.HID -> "no hid in this kernel" to "CONFIG_USB_CONFIGFS_F_HID"
+            Fn.STORAGE -> str(R.string.gadget_row_no_storage) to "CONFIG_USB_CONFIGFS_MASS_STORAGE"
+            Fn.TETHER -> str(R.string.gadget_row_no_tether) to "CONFIG_USB_CONFIGFS_NCM"
+            Fn.HID -> str(R.string.gadget_row_no_hid) to "CONFIG_USB_CONFIGFS_F_HID"
         }
     }
-    if (busy != null && busy.fn == fn) return (if (busy.stopping) "stopping" else "starting") to busy.typed
+    if (busy != null && fn in busy.fns) return str(if (busy.stopping) R.string.gadget_row_stopping else R.string.gadget_row_starting) to busy.typed
+    // Picked, it says what it will start with, and that it has not
+    if (picked) return pickedLine(fn) to str(R.string.gadget_row_not_started)
     val on = status.isOn(fn)
     return when (fn) {
         Fn.STORAGE -> if (on) {
             val luns = status!!.storage.filter { it.file.isNotEmpty() }.map { "LUN${it.lun} ${it.file.substringAfterLast('/')} · ${it.mode}" }
-            if (luns.isEmpty()) "${status.storage.size} empty drive${if (status.storage.size == 1) "" else "s"}" to "no medium" else luns[0] to luns.drop(1).joinToString("  ")
+            if (luns.isEmpty()) plural(R.plurals.gadget_row_empty_drives, status.storage.size) to str(R.string.gadget_row_no_medium) else luns[0] to luns.drop(1).joinToString("  ")
         } else {
-            "ISOs and disk images" to "as drives for the host"
+            str(R.string.gadget_row_storage_off_1) to str(R.string.gadget_row_storage_off_2)
         }
         Fn.TETHER -> {
             val t = status?.tether
             if (t == null) {
-                "this phone's internet" to "for the host, over USB"
+                str(R.string.gadget_row_tether_off_1) to str(R.string.gadget_row_tether_off_2)
             } else {
                 val ip = t.address.substringBefore('/')
                 val line1 = hostOf(t.address)?.let { "${t.function} $ip → .${it.substringAfterLast('.')}" } ?: "${t.function} ${t.iface}"
                 val line2 = when {
-                    t.gateway -> "gateway ${t.gatewayContainer}".trimEnd()
-                    !t.running -> "no network side"
-                    t.upstream.isNotEmpty() -> "via ${t.upstream}"
-                    else -> "no upstream yet"
+                    t.gateway -> str(R.string.gadget_row_gateway, t.gatewayContainer).trimEnd()
+                    !t.running -> str(R.string.gadget_row_no_network_side)
+                    t.upstream.isNotEmpty() -> str(R.string.gadget_row_via, t.upstream)
+                    else -> str(R.string.gadget_row_no_upstream)
                 }
                 line1 to line2
             }
         }
         Fn.HID -> if (on) {
             val node = { f: String -> status!!.hid.firstOrNull { it.function == f }?.node.orEmpty() }
-            "keyboard ${node("keyboard")}" to "mouse ${node("mouse")}"
+            str(R.string.gadget_row_keyboard, node("keyboard")) to str(R.string.gadget_row_mouse, node("mouse"))
         } else {
-            "a keyboard and a mouse" to "for the host"
+            str(R.string.gadget_row_hid_off_1) to str(R.string.gadget_row_hid_off_2)
         }
     }
+}
+
+// The setup a picked function starts with, in a line
+private fun pickedLine(fn: Fn): String = when (fn) {
+    Fn.STORAGE -> picks().firstOrNull()?.let { "LUN${it.lun} ${it.path.substringAfterLast('/')} · ${it.mode}" } ?: str(R.string.gadget_row_storage_off_1)
+    Fn.TETHER -> tetherPlan().let { p ->
+        when {
+            p.gateway -> str(R.string.gadget_row_gateway, p.container).trimEnd()
+            !p.net -> str(R.string.gadget_row_no_network_side)
+            else -> p.address.ifBlank { DEFAULT_ADDRESS }
+        }
+    }
+    Fn.HID -> str(R.string.gadget_row_hid_off_1)
 }
 
 // An image set up for a LUN: the setup's `storage_lunN=MODE:PATH`
@@ -597,7 +671,7 @@ object IdentitySetup {
 fun activeProfile(profile: Map<String, String>): String? = profile["profile"]?.ifEmpty { null }
 
 // The name Settings shows for it: the file's, without .conf
-fun profileName(profile: Map<String, String>) = activeProfile(profile)?.substringAfterLast('/')?.removeSuffix(".conf") ?: "Built-in"
+fun profileName(profile: Map<String, String>) = activeProfile(profile)?.substringAfterLast('/')?.removeSuffix(".conf") ?: str(R.string.common_built_in)
 
 // A pick waits only while the host sees the gadget: otherwise it is set at once, with no replug
 fun identityPending(bound: Boolean, chosen: String?, active: String?, edited: Boolean) = bound && (chosen != active || edited)
@@ -651,8 +725,9 @@ object HidSetup {
 
 /*
  * Quacky's app-side setup, in prefs so it outlives a launch: the run speed (0 Normal, 1 Fast, 2
- * Ultra) and the pace in ms, and the last .qk file edited with its content, so the editor opens
- * straight onto it with no flash while the folder is read. Unsaved edits ride rememberSaveable.
+ * Ultra), the pace in ms, the host's keyboard layout, and the last .qk file edited with its
+ * content, so the editor opens straight onto it with no flash while the folder is read. Unsaved
+ * edits ride rememberSaveable.
  */
 object QuackySetup {
     private var prefs: android.content.SharedPreferences? = null
@@ -660,12 +735,17 @@ object QuackySetup {
     // Each speed's default pace in ms when the box is left empty: Normal 5, Fast 0, Ultra 0
     private val DEFAULT_PACE = intArrayOf(5, 0, 0)
 
+    // quacky's --layout values, US (its default) first. The Options sheet shows them as segments,
+    // which hold four; a fifth wants the sheet's rows instead
+    val LAYOUTS = listOf("US", "DE")
+
     fun init(context: Context) {
         val p = context.getSharedPreferences("quacky", Context.MODE_PRIVATE)
         prefs = p
         mode = p.getInt("mode", 0).coerceIn(0, 2)
         // runCatching tolerates an older build's Int under this key; the next change rewrites it
         pace = runCatching { p.getString("pace", "") }.getOrNull() ?: ""
+        layout = p.getString("layout", null)?.takeIf { it in LAYOUTS } ?: LAYOUTS[0]
         file = p.getString("file", "") ?: ""
         text = p.getString("text", "") ?: ""
     }
@@ -677,6 +757,9 @@ object QuackySetup {
     // The pace the user typed, or empty to take the speed's default; the box shows this with the
     // default as its placeholder, and a run uses effectivePace
     var pace by mutableStateOf("")
+        private set
+
+    var layout by mutableStateOf(LAYOUTS[0])
         private set
 
     val defaultPace get() = DEFAULT_PACE[mode]
@@ -702,6 +785,11 @@ object QuackySetup {
     fun pace(next: String) {
         pace = next.filter(Char::isDigit).take(3)
         prefs?.edit { putString("pace", pace) }
+    }
+
+    fun layout(next: String) {
+        layout = next
+        prefs?.edit { putString("layout", layout) }
     }
 
     fun open(name: String, content: String) {

@@ -52,6 +52,13 @@ Tick a box only when the item is merged and verified as described in its phase.
       recovers. a166p (5.15): `g1` rebound, `kill -9` recovered, `adb devices` saw the
       phone again. S10 (M62 4.14): `stop` after an NCM tether gave back
       `mtp,conn_gadget,adb` and ADB returned
+- [x] `start FUNCTION...`: every function named, from its setup, in one bind (each split into
+      prep, stage and serve); `tests/dummy_hcd.sh` checks one enumeration and nothing linked
+      on a setup that cannot start (passes on Fedora, kernel 7.3)
+- [x] Hardware: `start storage tether hid` on the a166p: one enumeration on the host (a Fedora
+      PC: devnum 5 to 6, the drive, NCM and HID together), `stop` gives `mtp,adb` back. From the
+      app: three picks, one Start, one Replugging, Bound
+- [ ] Hardware: a PC booted from the drive stays up through `start` and a tether apply
 
 ## Phase 1. `storage`
 - [x] `start IMAGE` with `--mode auto|cdrom|disk|rw` and `--lun N`
@@ -157,6 +164,15 @@ Tick a box only when the item is merged and verified as described in its phase.
 - [x] IPv6 in gateway mode: the Android side keeps IPv6 off on `usb0`, the bridge and
       the veth; OpenWrt's odhcpd (VirtualAP's `vaplan` settings) serves the host. Verified
       on the a166p with `--gateway-iface vaplan0`
+- [x] `tether apply` restarts the network side on the same link when the host holds nothing
+      stale (DHCP and NAT on or off, upstream, the gateway's cable name), and replugs for
+      NCM against RNDIS or a new address, DNS or gateway while served; `net_down` takes off
+      only the address it added; a function the kernel lacks is refused before anything goes.
+      `tests/dummy_hcd.sh` counts the replugs by devnum (passes on Fedora, kernel 7.3, which
+      has no RNDIS, so the refusal path ran)
+- [x] Hardware (a166p): DHCP and NAT on and off by `tether apply`, from the command line and the
+      app's Not applied sheet, with the host's devnum and drive unchanged; the link down while
+      nothing is served
 
 ## Phase 5. Daemon, containers, gateway (see [containers.md](../containers.md))
 - [x] Workspace `/data/local/USB-Arsenal` / `/var/lib/USB-Arsenal`, laid out like
@@ -660,3 +676,100 @@ Tick a box only when the item is merged and verified as described in its phase.
   button held 300 ms so a finger back drags with it and lifts to let go, two-finger scroll on
   both axes, pinch as Ctrl and the wheel, a speed ramp on the pointer. The backend's
   mouse report grew a fifth byte, the Consumer page's AC Pan, for the sideways scroll.
+- 2026-10-29: `check` on a Galaxy A01 (4.9.227) said no mass_storage. The kernel's
+  `CONFIG_USB_CONFIGFS_UEVENT` code registers `/sys/class/android_usb/f_mass_storage` for every
+  mass_storage instance, so the second one, ours, fails in `device_create()` with EEXIST and the
+  mkdir with ENODEV. `kernel-patches/` now shares the device between instances (4.9, 4.19, the
+  sm8550 5.15 variant; the device unregisters with the instance that made it, and the error path
+  no longer `device_destroy()`s by devt 0), and `check` names the patch when Android's device is
+  there. Verified on the A01 only as far as the dmesg trace; the patched kernel is not built yet.
+- 2026-10-29: NCM tethering panicked the Galaxy A01 (4.9.227) in a softirq: `eth_start_xmit`
+  from `ncm_tx_tasklet`, NULL at 0xd8, which is `skb->data`. f_ncm's timer flush calls
+  `ndo_start_xmit` with a NULL skb on purpose and mainline's CDC filter block is guarded by
+  `skb &&`; the Qualcomm 4.9 `u_ether` (a015f, a015g, t295; the 3.18 t385 too) dropped the
+  guard when it added the `RMNET_MODE_LLP_IP` test. `kernel-patches/4.9/0013` and the t295
+  variant put it back. Found by reading the source at the trace; not yet run on the patched
+  kernel.
+- 2026-11-03: `src/` split into modules, no code changed. The vendored network code now
+  mirrors Droidspaces' files (`net/nl/`, `net/ipt/`, `net/dhcp/`), so a re-sync diffs file
+  against file; `tether.c` became `gadgets/tether/` after VirtualAP's modes (`routed.c`,
+  `gateway.c`, `monitor.c`), and `storage.c` lost `image.c`. Every function body hashes the
+  same, the imports are unchanged on aarch64, and the old and new binaries gave the same
+  output over 42 commands on x86_64 and the same storage, NAT, gateway (into a throwaway
+  namespace) and HID run on the a166p, with no kernel warnings.
+- 2026-11-04: Every string the app shows moved into `res/values/strings.xml` and `plurals.xml`
+  (284 strings, 3 plurals), two Weblate components, the same layout as Droidspaces. Kotlin reads
+  them through `str()` and `plural()`, the JVM tests through `XmlStrings`. The English text is
+  unchanged. `says()` uses a whole phrase per function instead of putting the command's English
+  word into a translated sentence. `generateLocaleConfig` puts the app in Android 13's per-app
+  language list once a translation lands. App()'s root-denial reset now runs in `onCreate`, as
+  lint rejects a `remember` that returns Unit and an effect would come too late.
+- 2026-12-03: Ventoy on an `rw` drive boots images through the gadget: Ventoy 1.1.17 on a
+  32 GB sparse `rw` image booted the Tails 7.18 image to its desktop on the MSI laptop's UEFI.
+  1.1.18 stopped it with `unaligned pointer`, a GRUB regression in Ventoy itself
+  (ventoy/Ventoy#3772, fixed on its master by `06037474` and `32df278c`); the image read back
+  from the gadget matched Tails' published sha256, so the data path was clean. CorePlus failed
+  under UEFI because its El Torito catalog has no EFI entry. Documented in `recipes.md`.
+- 2026-12-03: User docs split by job, after Droidspaces' layout: `app.md` is the app guide in
+  screen order (Quacky was missing), the new `recipes.md` holds the step-by-step projects
+  (booting from an ISO, a whole install, a pen drive, Ventoy), `usage.md` is the command line
+  reference with the JSON formats in one section, and every user page ends in Previous/Next.
+- 2026-12-09: Kernel patches for Samsung 5.10 (#12) and for 6.1 (#11). Samsung's 5.10 trees
+  dropped upstream's two CD-ROM fixes for their own `_SUPPORT_MAC_` READ TOC, so the DVD patch
+  missed its context. `5.10/samsung` re-applies the Mac and Windows fixes over it (the TOC code
+  then matches Samsung's own 6.1 tree byte for byte), rebases the DVD patch and adds the
+  android_usb share patch these `CONFIG_USB_CONFIGFS_UEVENT` trees also need. The MediaTek A075M
+  tree differs only in blank lines next to two hunks, so those hunks carry a shorter, symmetric
+  context (GNU patch anchors an asymmetric one at the file's start) and one set gives every tree
+  the file a set of its own would. `6.1` is the 5.15 set, and `6.1/samsung` rebases DVD and share
+  on Samsung's 6.1. The S908E (5.10.236) gadget objects build clean with `-Werror`; the 6.1 sets
+  are apply-tested only. Stable 5.10.253, 5.15.203, 6.1.169 and 6.6.135 already carry the f_hid
+  "move inits" fix, so `git am --skip` it there.
+- 2026-12-09: f_hid interval 0 did not restore the default. The patch wrote the shared endpoint
+  descriptors only for a nonzero interval, so the last value stuck: the app's 1000 us ran at
+  500 us after a 500 us run (Quacky's lab typed 982 keys/s in plain mode, past 1 ms's 500), and
+  the mouse, never given one, took the keyboard's last value. Seen on the a16xm (5.15) and the
+  S10 5G (4.14) by reading the host's `lsusb -v`. The five patches now write the descriptors on
+  every bind, `?: 4` at high and super speed and `?: 10` at full speed, as mainline's
+  ea34925f5b2e does; regenerated from each version's own preimage, the later f_hid patches still
+  apply, and `f_hid.o` builds with `-Werror` on 4.9 and 5.10. The backend no longer relies on it:
+  every start writes `4` where no interval was asked, the mouse included.
+- 2026-12-09: Quacky's Options sheet picks the host's keyboard layout (`US` / `DE`), passed as
+  quacky's `--layout`, after PR #3 by Lycidias93. On the S10 the app's dry run echoes
+  `--layout DE`, the choice survives a restart, and Tab reaches both segments; quacky's own
+  reports differ as they should (`y` 0x1c on US, 0x1d on DE, `@` AltGr+Q on DE). The Keys tab's
+  layout, and PR #3's typing pace changes, are left for later.
+- 2026-12-10: The DVD patch broke a GKI kernel's module ABI. Its `cd_as_dvd:1` sat in the middle
+  of `struct fsg_lun`'s flags, which moved every flag after it and changed the symbol CRC of 16
+  exported `fsg_lun_*`, `fsg_show_*` and `fsg_store_*` functions; the a166p's own vendor module
+  `usb_meta.ko` imports only `fsg_common_*` ones, which kept theirs, so the phone never showed it.
+  The eight GKI copies (5.10, 5.15, 6.1, 6.6, 6.12 and their variants) now put the flag after
+  `nofua`, inside `#ifndef __GENKSYMS__`: the a166p (5.15.167) built with it, plus Droidspaces,
+  Baseband Guard, ntsync, BBRv3 and the qdiscs, and kept all 18,959 CRCs. Each header hunk was
+  regenerated from its own preimage (mainline 5.15, 6.1 and 6.6 by blob hash, Android's 6.12);
+  the 5.15 and Samsung 5.10 patches apply whole to the a166p and S908E trees. The 4.x copies keep
+  the flag where it was: those kernels have no module ABI to keep.
+- 2026-12-12: Each drive is named after its image. With no `storage_inquiry` in the profile, a
+  LUN's SCSI inquiry is a blank vendor, the image's name (extension cut) as the 16-character
+  product, and a blank revision. An MSI laptop's UEFI boot menu listed the a166p's two drives as
+  `minios-trixie-xf` and `ventoy` instead of `Linux File-Stor Gadget0515` twice.
+- 2026-12-12: No ADB function in our gadget, decided against after reading the kernel's FunctionFS
+  and AOSP adbd: adbd closing `ep0` on every host reset unbinds the gadget it is in, so a PC
+  booting from a served drive would lose it mid-boot. Reasons in architecture.md, "No ADB in our
+  gadget".
+- 2026-12-12: One bind for several functions, and tether changes without a replug. Turning
+  tethering on while a PC ran Alpine from our drive crashed it: configfs refuses to link a
+  function into a bound gadget (`config_usb_cfg_link()`, `EINVAL` while `udc_name` is set), so
+  every function added later unbinds the whole device and the host loses its root disk.
+  `usb-arsenal start storage tether hid` now binds once for all of them, each function split
+  into prep (everything that can fail before the gadget is touched), stage and serve
+  (`struct ua_part`). `tether apply` replugs only when the host must see the device again
+  to renew its lease (a host asks only on a new enumeration, and a short carrier blip does
+  not make every DHCP client ask): NCM against RNDIS, or a new address, DNS or gateway while
+  served. DHCP and NAT on or off restart the daemon on the same link, taken down while
+  nothing is served, and `net_down` now removes the IPv4 address it added and flushes IPv6.
+  The app's side is being designed first.
+- 2026-12-12: The app picks, then starts once. With the port Android's, Home's switches pick and the
+  bar's Start runs `start <picks>`; bound, a Tether or HID flip with a drive served asks first. A
+  tether apply that keeps the link shows Applying only once it has run 400ms, then for 1s at least:
+  on the a166p it ends in about 30ms, and an Applying drawn for three frames read as a flash.
