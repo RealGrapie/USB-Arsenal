@@ -680,7 +680,7 @@ fun Kv(label: String, modifier: Modifier = Modifier, fact: Boolean = false, valu
     verticalAlignment = Alignment.CenterVertically,
 ) {
     Text(label, LcdType.label)
-    Row(Modifier.weight(1f), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically, content = value)
+    Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(Lcd.tight, Alignment.End), verticalAlignment = Alignment.CenterVertically, content = value)
 }
 
 // .grp: a bold heading over a group of facts

@@ -41,7 +41,7 @@ android {
     compileSdkMinor = 1
 
     defaultConfig {
-        applicationId = "com.grapie.usbarsenal"
+        applicationId = "com.grapie.usbarsenalm3"
         minSdk = 26
         targetSdk = 37
         versionName = uaVersion.joinToString(".")

@@ -10,6 +10,7 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.ColorScheme
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
@@ -211,6 +212,8 @@ fun LcdTheme(switches: Switches, content: @Composable () -> Unit) {
         CompositionLocalProvider(
             LocalSwitches provides switches,
             LocalLcd provides scheme.lcd(),
+            // No Surface wraps the screens, and without one Material icons would be black on every theme
+            LocalContentColor provides scheme.onBackground,
             LocalReducedMotion provides rememberReducedMotion(switches),
             LocalHaptics provides haptics,
         ) {

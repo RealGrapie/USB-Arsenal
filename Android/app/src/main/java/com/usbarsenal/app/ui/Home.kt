@@ -139,7 +139,7 @@ fun HomeScreen(open: (Fn) -> Unit, openLog: () -> Unit, openSettings: () -> Unit
                     up > 0 -> plural(R.plurals.home_up, up)
                     picked.isNotEmpty() -> plural(R.plurals.home_set, picked.size)
                     else -> str(R.string.home_idle)
-                },
+                }.replaceFirstChar(Char::titlecase),
                 LcdType.hero,
             )
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {

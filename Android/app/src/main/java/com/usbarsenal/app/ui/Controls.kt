@@ -729,8 +729,8 @@ fun BottomBar(port: Port, onStopAll: () -> Unit, onStart: (() -> Unit)?, modifie
                 }
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(word, LcdType.labelStrong)
-                    // Always there, empty with Android, so the row never changes height
-                    Ink(c.onSurfaceVariant) { Marquee(detail, LcdType.data, Modifier.fillMaxWidth()) }
+                    // The key and the icon set the row's height, so a missing detail does not move it
+                    if (detail.isNotEmpty()) Ink(c.onSurfaceVariant) { Marquee(detail, LcdType.data, Modifier.fillMaxWidth()) }
                 }
                 // With Android: Start, live once something is picked. Otherwise Stop all, live
                 // whenever the gadget really is bound, Failed showing or not
