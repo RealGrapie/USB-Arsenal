@@ -56,6 +56,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.geometry.Offset
@@ -436,7 +439,7 @@ private fun Trackpad(
     val buttonHost by rememberUpdatedState(onButton)
     var padFocused by remember { mutableStateOf(false) }
     var wheelFocused by remember { mutableStateOf(false) }
-    Row(modifier.fillMaxWidth().border(Lcd.pixel, ink)) {
+    Row(modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(MaterialTheme.colorScheme.surfaceContainerHigh)) {
         Box(
             Modifier
                 .weight(1f)
@@ -458,7 +461,6 @@ private fun Trackpad(
                 .focusTick()
                 .focusable()
                 .then(if (padFocused) Modifier.focusOutline(ink) else Modifier)
-                .dither(Dither.D25, LocalLcd.current)
                 .pointerInput(pad) {
                     awaitPointerEventScope {
                         var deadline: Long? = null
@@ -493,7 +495,7 @@ private fun Trackpad(
             at?.let { p ->
                 SpriteIcon(
                     Sprites.Pointer, 2.dp,
-                    Modifier.offset { IntOffset(p.x.roundToInt(), p.y.roundToInt()) }.background(LocalLcd.current.ground).padding(2.dp),
+                    Modifier.offset { IntOffset(p.x.roundToInt(), p.y.roundToInt()) },
                 )
             }
             if (onFull != null) {
@@ -522,9 +524,7 @@ private fun Trackpad(
                 .focusTick()
                 .focusable()
                 .then(if (wheelFocused) Modifier.focusOutline(ink) else Modifier)
-                .background(LocalLcd.current.ground)
-                // The 2dp rule between the strip and the pad
-                .drawBehind { drawRect(ink, size = Size(Lcd.pixel.toPx(), size.height)) }
+                .background(MaterialTheme.colorScheme.surfaceContainerHighest)
                 .pointerInput(Unit) {
                     var acc = 0f
                     detectVerticalDragGestures { change, dy ->
@@ -563,9 +563,8 @@ private fun MouseButtons(held: Int, onButton: (Int, Boolean) -> Unit) {
     val ink = LocalLcd.current.ink
     val haptics = LocalHaptics.current
     val button by rememberUpdatedState(onButton)
-    Row(Modifier.fillMaxWidth().border(Lcd.pixel, ink).padding(Lcd.pixel)) {
+    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
         listOf("L" to MOUSE_LEFT, "M" to MOUSE_MIDDLE, "R" to MOUSE_RIGHT).forEachIndexed { i, (label, bit) ->
-            if (i > 0) Box(Modifier.width(Lcd.pixel).height(Lcd.touch).background(ink))
             val interaction = remember { MutableInteractionSource() }
             val pressed by interaction.collectIsPressedAsState()
             var fromPress by remember { mutableStateOf(false) }
@@ -590,8 +589,9 @@ private fun MouseButtons(held: Int, onButton: (Int, Boolean) -> Unit) {
                     Modifier
                         .weight(1f)
                         .heightIn(min = Lcd.touch)
-                        .background(LocalLcd.current.ground)
-                        .lcdClickable(interaction, outline = true, role = Role.Button) {
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(if (pressed || held and bit != 0) LocalLcd.current.ground else MaterialTheme.colorScheme.surfaceContainerHigh)
+                        .lcdClickable(interaction, outline = false, role = Role.Button) {
                             if (fromPress) {
                                 fromPress = false
                             } else {

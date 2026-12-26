@@ -1,9 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- Android 12's splash: the lcd ground and Pin, so launch goes amber to amber, not black -->
-    <style name="Lcd" parent="android:Theme.DeviceDefault.Light.NoActionBar">
-        <item name="android:windowBackground">#FFA62E</item>
-        <item name="android:windowSplashScreenBackground">#FFA62E</item>
+    <!-- Android 12's splash: the wallpaper's neutral surface, so launch goes straight into the Material You app -->
+    <style name="Lcd" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@android:color/system_neutral1_10</item>
+        <item name="android:windowSplashScreenBackground">@android:color/system_neutral1_10</item>
         <item name="android:windowSplashScreenAnimatedIcon">@drawable/splash_pin_blink</item>
         <item name="android:windowSplashScreenAnimationDuration">600</item>
     </style>

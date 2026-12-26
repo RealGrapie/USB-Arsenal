@@ -27,6 +27,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.platform.LocalContext
@@ -197,7 +199,7 @@ fun StorageScreen(back: () -> Unit, openLog: () -> Unit) {
                     Inverted(warning != null) {
                         Marquee(
                             warning ?: modeHint(mode), LcdType.data,
-                            Modifier.bleed(10.dp).fillMaxWidth().background(LocalLcd.current.ground).padding(horizontal = 10.dp, vertical = 8.dp),
+                            Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(LocalLcd.current.ground).padding(horizontal = 16.dp, vertical = 12.dp),
                         )
                     }
                 }

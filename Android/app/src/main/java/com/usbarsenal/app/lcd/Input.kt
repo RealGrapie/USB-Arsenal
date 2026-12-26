@@ -1,6 +1,7 @@
 package com.usbarsenal.app.lcd
 
 import androidx.compose.foundation.clickable
+import androidx.compose.material3.ripple
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.runtime.getValue
@@ -60,7 +61,7 @@ fun Modifier.lcdClickable(
         .focusTick()
         .then(if (outline && focused) Modifier.focusOutline(ink) else Modifier)
         .then(if (enabled) Modifier.pressOnDown(interaction) else Modifier)
-        .clickable(interaction, indication = null, enabled = enabled, role = role, onClick = onClick)
+        .clickable(interaction, indication = ripple(), enabled = enabled, role = role, onClick = onClick)
 }
 
 /*

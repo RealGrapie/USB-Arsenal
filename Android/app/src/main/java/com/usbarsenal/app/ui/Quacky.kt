@@ -38,6 +38,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameMillis
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.draw.drawBehind
@@ -338,10 +341,9 @@ private fun PickRow(label: String, value: String, onClick: () -> Unit) {
     val pressed by interaction.collectIsPressedAsState()
     val haptics = LocalHaptics.current
     Box(Modifier.lcdClickable(interaction, outline = false, role = Role.Button) { haptics.keyPress(); onClick() }) {
-        Inverted(focused || pressed) {
+        Inverted(focused) {
             val lcd = LocalLcd.current
-            // Border drawn inside the inversion, so it stays visible when the row flips
-            Kv(label, Modifier.border(Lcd.pixel, lcd.ink).background(lcd.ground).padding(horizontal = 10.dp)) {
+            Kv(label, Modifier.clip(RoundedCornerShape(12.dp)).background(if (focused) lcd.ground else MaterialTheme.colorScheme.surfaceContainerLow).padding(horizontal = 12.dp)) {
                 Marquee(value, LcdType.data, Modifier.weight(1f), end = true)
                 Text(" >", LcdType.data)
             }

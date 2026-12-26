@@ -1,6 +1,34 @@
 package com.usbarsenal.app.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.basicMarquee
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.PhoneAndroid
+import androidx.compose.material.icons.rounded.Usb
+import androidx.compose.material.icons.rounded.Warning
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ElevatedCard
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.text.style.TextAlign
 import com.usbarsenal.app.lcd.stepSpec
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.layout.fillMaxSize
@@ -126,23 +154,14 @@ fun marqueeAt(ms: Int): Float {
     return floor(((pass / 8_000f - 0.2f) / 0.6f).coerceIn(0f, 1f) * 32) / 32
 }
 
-// Text that does not fit slides to show its end and back; text that fits stays still, at [end] or the start
+// Text that does not fit scrolls to show its end (Material's marquee); text that fits stays still, at [end] or the start
 @Composable
 fun Marquee(text: String, style: TextStyle, modifier: Modifier = Modifier, end: Boolean = false) {
-    var box by remember { mutableIntStateOf(0) }
-    var width by remember { mutableIntStateOf(0) }
-    val overflow = (width - box).coerceAtLeast(0)
-    val at = if (overflow == 0) 0f else loop(16_000, frame = ::marqueeAt)
-    Box(
-        modifier.clipToBounds().onSizeChanged { box = it.width },
-        contentAlignment = if (overflow == 0 && end) Alignment.CenterEnd else Alignment.CenterStart,
-    ) {
+    val reduced = LocalReducedMotion.current
+    Box(modifier.clipToBounds(), contentAlignment = if (end) Alignment.CenterEnd else Alignment.CenterStart) {
         Text(
             text, style,
-            Modifier
-                .wrapContentWidth(Alignment.Start, unbounded = true)
-                .onSizeChanged { width = it.width }
-                .offset { IntOffset(-(overflow * at).roundToInt(), 0) },
+            if (reduced) Modifier else Modifier.basicMarquee(iterations = Int.MAX_VALUE, initialDelayMillis = 1600, repeatDelayMillis = 2400),
             maxLines = 1,
         )
     }
@@ -159,9 +178,8 @@ fun Modifier.bleed(by: Dp) = layout { measurable, constraints ->
 }
 
 /*
- * .segs: one choice of several, 2dp ink between the options, the chosen one inverted. A focused
- * option inverts too, and the chosen one shows the dashed cursor instead. L1 and R1 step
- * through the first [steps] options while focus is inside.
+ * One choice of several, as a Material segmented button row. L1 and R1 step through the first
+ * [steps] options while focus is inside.
  */
 @Composable
 fun Segs(
@@ -171,58 +189,33 @@ fun Segs(
     modifier: Modifier = Modifier,
     cell: Dp? = null,
     steps: Int = options.size,
-    // An option the kernel cannot honour: ghosted, never picked or focused, skipped by L1 and R1
+    // An option the kernel cannot honour: disabled, never picked, skipped by L1 and R1
     enabled: (Int) -> Boolean = { true },
     // What TalkBack says for an option whose printed label is only a mark
     spoken: (Int) -> String? = { null },
 ) {
-    val ink = LocalLcd.current.ink
     val haptics = LocalHaptics.current
     fun pick(i: Int) {
         if (i == selected || i !in options.indices || !enabled(i)) return
         haptics.tick()
         onSelect(i)
     }
-    Row(
-        modifier
-            .height(IntrinsicSize.Min)
-            .border(Lcd.pixel, ink)
-            .padding(Lcd.pixel)
-            .selectableGroup()
-            .shoulderStep { d -> nextEnabled(selected, d, steps, enabled)?.let(::pick) },
+    SingleChoiceSegmentedButtonRow(
+        modifier.shoulderStep { d -> nextEnabled(selected, d, steps, enabled)?.let(::pick) },
     ) {
         options.forEachIndexed { i, label ->
-            if (i > 0) Box(Modifier.width(Lcd.pixel).fillMaxHeight().background(ink))
-            Seg(label, spoken(i), i == selected, enabled(i), if (cell != null) Modifier.width(cell) else Modifier.weight(1f)) { pick(i) }
+            SegmentedButton(
+                selected = i == selected,
+                onClick = { pick(i) },
+                shape = SegmentedButtonDefaults.itemShape(i, options.size),
+                enabled = enabled(i),
+                modifier = (if (cell != null) Modifier.width(cell) else Modifier.weight(1f))
+                    .focusTick()
+                    .semantics { spoken(i)?.let { contentDescription = it } },
+                icon = {},
+                label = { androidx.compose.material3.Text(label, maxLines = 1, style = MaterialTheme.typography.labelLarge) },
+            )
         }
-    }
-}
-
-@Composable
-private fun Seg(label: String, spoken: String?, on: Boolean, enabled: Boolean, modifier: Modifier, onClick: () -> Unit) {
-    val interaction = remember { MutableInteractionSource() }
-    val focused by interaction.collectIsFocusedAsState()
-    val body = @Composable {
-        val c = LocalLcd.current
-        // Disabled is the .d50 shade behind the label; a ghost's dither would eat Silkscreen's strokes
-        Box(
-            Modifier.fillMaxWidth().heightIn(min = Lcd.touch).background(c.ground)
-                .then(if (enabled) Modifier else Modifier.dither(Dither.D50, c))
-                .padding(horizontal = 4.dp),
-            contentAlignment = Alignment.Center,
-        ) { Text(label, LcdType.labelStrong, maxLines = 1) }
-    }
-    // Drawn above its neighbours while focused, so the next cell's ground does not cover the dashed cursor
-    Box(
-        modifier
-            .zIndex(if (focused) 1f else 0f)
-            .lcdClickable(interaction, outline = on, role = Role.RadioButton, enabled = enabled, onClick = onClick)
-            .semantics {
-                selected = on
-                if (spoken != null) contentDescription = spoken
-            },
-    ) {
-        Inverted(on || focused, body)
     }
 }
 
@@ -238,84 +231,45 @@ fun LunStrip(count: Int, selected: Int, onSelect: (Int) -> Unit, onAdd: () -> Un
 }
 
 /*
- * .dip: one function on or off. On prints 1 with the knob right; off prints O with the knob
- * left. The knob snaps across in one frame. It draws in the ink around it, so it inverts with
- * its row. A function this kernel lacks gets a dithered track with no knob, which focus skips.
- * [held] is the other dead look: the knob stays where it is, the track's border is dashed as a
- * disabled key's, and it keeps focus but takes no flip (a command running, a value not read yet).
- * The knob moves on the tap, with its haptic, and shows that flip while the command holds the
+ * One function on or off, as a Material switch. A function this kernel lacks is disabled. [held]
+ * keeps it where it is and dims it, but it keeps focus and takes no flip (a command running, a
+ * value not read yet). The thumb moves on the tap and shows that flip while the command holds the
  * switch; then it shows what is really on, so a failure snaps it back under the error shake.
  */
 @Composable
 fun Dip(on: Boolean, onToggle: (Boolean) -> Unit, label: String, modifier: Modifier = Modifier, enabled: Boolean = true, held: Boolean = false) {
-    val interaction = remember { MutableInteractionSource() }
     val haptics = LocalHaptics.current
-    val ink = LocalLcd.current.ink
     // The flip asked for, until [on] changes or the hold it caused lifts
     var flipped by remember { mutableStateOf<Boolean?>(null) }
     LaunchedEffect(on) { flipped = null }
     LaunchedEffect(held) { if (!held) flipped = null }
     val shown = flipped ?: on
-    Box(
-        modifier
-            .heightIn(min = Lcd.touch)
-            .lcdClickable(interaction, outline = true, role = Role.Switch, enabled = enabled) {
-                if (held) return@lcdClickable
-                flipped = !on
-                haptics.toggle(!on)
-                onToggle(!on)
-            }
-            .semantics {
-                contentDescription = label
-                toggleableState = ToggleableState(shown && enabled)
-            }
-            .padding(horizontal = 2.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Row(
-            Modifier
-                .size(68.dp, 32.dp)
-                .then(
-                    when {
-                        !enabled -> Modifier.dither(Dither.D50, LocalLcd.current).border(Lcd.pixel, ink)
-                        held -> Modifier.dashedRect(ink, -Lcd.pixel)
-                        else -> Modifier.border(Lcd.pixel, ink)
-                    },
-                )
-                .padding(Lcd.pixel),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            if (!enabled) return@Row
-            val mark = @Composable { Box(Modifier.weight(1f).clearAndSetSemantics {}, contentAlignment = Alignment.Center) { Text(if (shown) "1" else "O", LcdType.data) } }
-            if (shown) mark()
-            // It runs over the track's edge on its side and a dot past it above and below, so
-            // where it sits reads at a glance
-            Box(
-                Modifier.width(26.dp).fillMaxHeight().drawBehind {
-                    val edge = (Lcd.pixel * 2).toPx()
-                    val rise = (Lcd.pixel * 3).toPx()
-                    drawRect(ink, Offset(if (shown) 0f else -edge, -rise), Size(size.width + edge, size.height + rise * 2))
-                },
-            )
-            if (!shown) mark()
-        }
-    }
+    Switch(
+        checked = shown && enabled,
+        onCheckedChange = {
+            if (held) return@Switch
+            flipped = !on
+            haptics.toggle(!on)
+            onToggle(!on)
+        },
+        modifier = modifier
+            .focusTick()
+            .alpha(if (held && enabled) 0.6f else 1f)
+            .semantics { contentDescription = label },
+        enabled = enabled,
+        thumbContent = if (shown && enabled) ({ Icon(Icons.Rounded.Check, null, Modifier.size(SwitchDefaults.IconSize)) }) else null,
+    )
 }
 
 /*
- * .slider: one value from a few dozen steps. The label, a 2dp track with a pixel dot on it, then
- * the value. A tap or a drag puts the dot on the step under the finger, and it jumps a step at a
- * time, never slides. D-pad Left and Right step it; at either end they move focus on instead.
+ * One value from a few dozen steps: the label, a Material slider that snaps to each step, then the
+ * value. D-pad Left and Right step it.
  */
 @Composable
 fun Slider(label: String, value: Int, range: IntRange, text: String, onChange: (Int) -> Unit, modifier: Modifier = Modifier) {
-    val ink = LocalLcd.current.ink
     val haptics = LocalHaptics.current
-    // The gestures outlive a recomposition; they must step from the value as it is now
     val current by rememberUpdatedState(value)
     val change by rememberUpdatedState(onChange)
-    var focused by remember { mutableStateOf(false) }
-    val thumb = Lcd.pixel * Sprites.Dot.width
     fun set(next: Int) {
         val v = next.coerceIn(range)
         if (v == current) return
@@ -328,71 +282,24 @@ fun Slider(label: String, value: Int, range: IntRange, text: String, onChange: (
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(label, LcdType.label)
-        BoxWithConstraints(
-            Modifier
-                .weight(1f)
-                .height(Lcd.touch)
-                .then(if (focused) Modifier.focusOutline(ink) else Modifier)
-                .onFocusChanged { focused = it.isFocused }
-                .onPreviewKeyEvent { e ->
-                    val d = when (e.key) {
-                        Key.DirectionLeft -> -1
-                        Key.DirectionRight -> 1
-                        else -> return@onPreviewKeyEvent false
-                    }
-                    if (current + d !in range) return@onPreviewKeyEvent false
-                    if (e.type == KeyEventType.KeyDown) set(current + d)
-                    true
-                }
-                .shoulderStep { set(current + it) }
-                .focusTick()
-                .focusable()
-                .semantics {
-                    contentDescription = label
-                    stateDescription = text
-                    progressBarRangeInfo = ProgressBarRangeInfo(value.toFloat(), range.first.toFloat()..range.last.toFloat(), range.last - range.first - 1)
-                    setProgress { set(it.roundToInt()); true }
-                }
-                // A tap lands on release and a drag only once it is sideways, so a scroll that
-                // starts here still scrolls. Two blocks, not one with a launched detector: a
-                // block starts on its first touch, and a launched one would miss that touch
-                .pointerInput(range) { detectTapGestures { set(at(it.x, size.width, thumb.toPx(), range)) } }
-                .pointerInput(range) {
-                    detectHorizontalDragGestures(onDragStart = { set(at(it.x, size.width, thumb.toPx(), range)) }) { c, _ ->
-                        c.consume()
-                        set(at(c.position.x, size.width, thumb.toPx(), range))
-                    }
-                },
-            contentAlignment = Alignment.CenterStart,
-        ) {
-            Box(Modifier.fillMaxWidth().height(Lcd.pixel).background(ink))
-            val share = (value - range.first).toFloat() / (range.last - range.first)
-            SpriteIcon(Sprites.Dot, Lcd.pixel, Modifier.offset(x = (maxWidth - thumb).coerceAtLeast(0.dp) * share))
-        }
+        androidx.compose.material3.Slider(
+            value = value.toFloat(),
+            onValueChange = { set(it.roundToInt()) },
+            modifier = Modifier.weight(1f).shoulderStep { set(current + it) }.focusTick().semantics { contentDescription = label; stateDescription = text },
+            valueRange = range.first.toFloat()..range.last.toFloat(),
+            steps = (range.last - range.first - 1).coerceAtLeast(0),
+        )
         Box(Modifier.width(52.dp), contentAlignment = Alignment.CenterEnd) { Text(text, LcdType.data) }
     }
 }
 
-// The step under [x] on a track [width] wide, whose ends sit half a [thumb] in from its edges
-private fun at(x: Float, width: Int, thumb: Float, range: IntRange) =
-    range.first + ((x - thumb / 2) / (width - thumb).coerceAtLeast(1f) * (range.last - range.first)).roundToInt()
-
 /*
- * A page that cannot be used yet: it stays drawn under a D50 dither that takes every touch, and
- * an inverted box with [pin] and [text] steps in over it, 2 frames on. Nothing behind takes focus
- * while it shows (SheetsOpen), and Back still leaves. No key: what it asks for is done elsewhere.
- * [light] is for a box over an inverted panel (Root's terminal), where an inverted one vanishes.
- * On a negative theme the box is plain too: inverted, it would be the brightest thing on the screen.
+ * A page that cannot be used yet: it stays drawn under a scrim that takes every touch, with a card
+ * holding [pin] and [text] over it. Nothing behind takes focus while it shows (SheetsOpen), and Back
+ * still leaves. No key: what it asks for is done elsewhere.
  */
 @Composable
 fun Shade(text: String, light: Boolean = false, pin: @Composable () -> Unit) {
-    val ink = LocalLcd.current.ink
-    val reduced = LocalReducedMotion.current
-    var shown by remember { mutableStateOf(reduced) }
-    LaunchedEffect(Unit) {
-        delay(2L * FRAME_MS)
-        shown = true
-    }
     DisposableEffect(Unit) {
         SheetsOpen.count++
         onDispose { SheetsOpen.count-- }
@@ -400,29 +307,27 @@ fun Shade(text: String, light: Boolean = false, pin: @Composable () -> Unit) {
     Box(
         Modifier
             .fillMaxSize()
-            .dither(Dither.D50, LocalLcd.current)
+            .background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.32f))
             .pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent().changes.forEach { it.consume() } } },
         contentAlignment = Alignment.Center,
     ) {
-        if (shown) {
-            Inverted(!light && LocalLcd.current.lit) {
-                Column(
-                    Modifier.padding(horizontal = 36.dp).background(LocalLcd.current.ground).padding(horizontal = 16.dp, vertical = 18.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(14.dp),
-                ) {
-                    pin()
-                    Text(text, LcdType.labelStrong)
-                }
+        ElevatedCard(Modifier.padding(horizontal = 36.dp), shape = RoundedCornerShape(28.dp)) {
+            Column(
+                Modifier.padding(horizontal = 24.dp, vertical = 24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                Ink(MaterialTheme.colorScheme.primary) { pin() }
+                Text(text, LcdType.labelStrong.copy(textAlign = TextAlign.Center))
             }
         }
     }
 }
 
 /*
- * .row: a function on Home. Its name and two status lines open the function; the DIP switch
- * beside them flips it. The row inverts while the opening part has focus or is held. A
- * function this kernel lacks keeps its row, ghosted, its switch dead, its lines saying why.
+ * A function on Home, as a card: its icon, name and two status lines open the function; the switch
+ * beside them flips it. A function this kernel lacks keeps its card, dimmed, its switch disabled,
+ * its lines saying why.
  */
 @Composable
 fun FunctionRow(
@@ -439,40 +344,48 @@ fun FunctionRow(
     enabled: Boolean = available,
 ) {
     val open = remember { MutableInteractionSource() }
-    val focused by open.collectIsFocusedAsState()
-    val pressed by open.collectIsPressedAsState()
     val haptics = LocalHaptics.current
-    val body = @Composable {
-        val ground = LocalLcd.current.ground
-        Row(
-            Modifier.fillMaxWidth().heightIn(min = Lcd.row).background(ground).padding(10.dp),
-            horizontalArrangement = Arrangement.spacedBy(Lcd.tight),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Box(Modifier.size(32.dp), contentAlignment = Alignment.Center) {
-                SpriteIcon(icon, 2.dp, if (available) Modifier else Modifier.ghost(ground))
-            }
-            Column(
-                Modifier.weight(1f).lcdClickable(open, outline = false, role = Role.Button) {
-                    haptics.keyPress()
-                    onOpen()
-                },
-                verticalArrangement = Arrangement.spacedBy(Lcd.lines),
+    val c = MaterialTheme.colorScheme
+    Surface(
+        modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(24.dp),
+        color = if (on) c.secondaryContainer else c.surfaceContainerLow,
+    ) {
+        Ink(if (on) c.onSecondaryContainer else c.onSurface, if (on) c.secondaryContainer else c.surfaceContainerLow) {
+            Row(
+                Modifier.fillMaxWidth().heightIn(min = Lcd.row).padding(end = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(Lcd.tight),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                // The > says the row opens a screen; the switch is only its quick way on and off
-                Text("$label >", LcdType.labelStrong, Modifier.clearAndSetSemantics { contentDescription = label })
-                Marquee(line1, LcdType.data, Modifier.fillMaxWidth())
-                Marquee(line2, LcdType.data, Modifier.fillMaxWidth())
+                Row(
+                    Modifier.weight(1f).lcdClickable(open, outline = false, role = Role.Button) {
+                        haptics.keyPress()
+                        onOpen()
+                    }.padding(start = 16.dp, top = 14.dp, bottom = 14.dp),
+                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(
+                        Modifier.size(44.dp).background(if (on) c.primary else c.secondaryContainer, CircleShape).alpha(if (available) 1f else 0.38f),
+                        contentAlignment = Alignment.Center,
+                    ) { Ink(if (on) c.onPrimary else c.onSecondaryContainer) { SpriteIcon(icon, 2.dp) } }
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(label, LcdType.labelStrong, Modifier.clearAndSetSemantics { contentDescription = label })
+                        Ink(LocalLcd.current.ink.copy(alpha = 0.75f)) {
+                            Marquee(line1, LcdType.data, Modifier.fillMaxWidth())
+                            Marquee(line2, LcdType.data, Modifier.fillMaxWidth())
+                        }
+                    }
+                }
+                Dip(on, onToggle, label, enabled = available, held = !enabled)
             }
-            Dip(on, onToggle, label, enabled = available, held = !enabled)
         }
     }
-    Box(modifier) { Inverted(focused || pressed, body) }
 }
 
 /*
- * An inverted line that is a key: the attention key and the fault line. Null [onClick] leaves it
- * a line nobody can press.
+ * A tonal line that is a key: the attention key and the fault line, on the error container. Null
+ * [onClick] leaves it a line nobody can press.
  */
 @Composable
 private fun InvertedKey(
@@ -483,16 +396,17 @@ private fun InvertedKey(
 ) {
     val interaction = remember { MutableInteractionSource() }
     val haptics = LocalHaptics.current
-    Box(
-        modifier.fillMaxWidth().lcdClickable(interaction, outline = true, role = Role.Button, enabled = onClick != null) {
-            haptics.keyPress()
-            onClick?.invoke()
-        },
-    ) {
-        Inverted {
+    val c = MaterialTheme.colorScheme
+    Surface(modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp), color = c.errorContainer) {
+        Ink(c.onErrorContainer, c.errorContainer) {
             Row(
-                Modifier.fillMaxWidth().heightIn(min = Lcd.touch).background(LocalLcd.current.ground).padding(horizontal = 10.dp, vertical = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                Modifier.fillMaxWidth()
+                    .lcdClickable(interaction, outline = false, role = Role.Button, enabled = onClick != null) {
+                        haptics.keyPress()
+                        onClick?.invoke()
+                    }
+                    .heightIn(min = Lcd.touch).padding(horizontal = 16.dp, vertical = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalAlignment = alignment,
                 content = content,
             )
@@ -500,92 +414,67 @@ private fun InvertedKey(
     }
 }
 
-// .alert: Home's one line about the backend: the state on the left, the fix on the right; it opens the fix
+// Home's one line about the backend: the state on the left, the fix on the right; it opens the fix
 @Composable
 fun Alert(label: String, fix: String, onClick: () -> Unit, modifier: Modifier = Modifier) =
     InvertedKey(onClick, modifier, Alignment.CenterVertically) {
+        Icon(Icons.Rounded.Warning, null)
         Text(label, LcdType.labelStrong, Modifier.weight(1f))
-        Text(fix, LcdType.data)
+        Text(fix, MaterialTheme.typography.labelLarge)
     }
 
-/*
- * .card: a big way into a screen, in the drive panel's look: an inverted 40dp face with the
- * name and `>`, over a body with the sprite and one line. The whole card is one key. It
- * inverts while focused or pressed; the screen change waits for its release to be drawn.
- */
+// A big way into a screen: an elevated card with the icon, the name, one line and a chevron
 @Composable
 fun Card(label: String, line: String, icon: Sprite, onOpen: () -> Unit, modifier: Modifier = Modifier) {
     val interaction = remember { MutableInteractionSource() }
-    val focused by interaction.collectIsFocusedAsState()
-    val pressed by interaction.collectIsPressedAsState()
     val haptics = LocalHaptics.current
-    // A tap is seen: the card stays inverted two frames after it lifts, then opens
-    var holding by remember { mutableStateOf(false) }
-    val scope = rememberCoroutineScope()
-    val lit = focused || pressed || holding
-    val edge = LocalLcd.current.ink
-    Box(
-        modifier
-            .fillMaxWidth()
-            .lcdClickable(interaction, outline = false, role = Role.Button) {
-                if (holding) return@lcdClickable
-                haptics.keyPress()
-                holding = true
-                scope.launch {
-                    delay(2L * FRAME_MS)
-                    holding = false
-                    onOpen()
+    val c = MaterialTheme.colorScheme
+    ElevatedCard(modifier.fillMaxWidth(), shape = RoundedCornerShape(24.dp)) {
+        Ink(c.onSurface, c.surfaceContainerLow) {
+            Row(
+                Modifier.fillMaxWidth()
+                    .lcdClickable(interaction, outline = false, role = Role.Button) {
+                        haptics.keyPress()
+                        onOpen()
+                    }
+                    .heightIn(min = 96.dp).padding(horizontal = 20.dp, vertical = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(Modifier.size(56.dp).background(c.primaryContainer, RoundedCornerShape(16.dp)), contentAlignment = Alignment.Center) {
+                    Ink(c.onPrimaryContainer) { SpriteIcon(icon, 3.dp) }
                 }
-            },
-    ) {
-        Inverted(lit) {
-            // The face is the inverse of the card, whichever way the card is lit
-            Panel({
-                Text(label, LcdType.labelStrong, Modifier.weight(1f))
-                Text(">", LcdType.labelStrong, Modifier.clearAndSetSemantics {})
-            }, edge) {
-                Row(
-                    Modifier.fillMaxWidth().heightIn(min = 84.dp).padding(horizontal = 14.dp, vertical = 12.dp),
-                    horizontalArrangement = Arrangement.spacedBy(14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    SpriteIcon(icon, 4.dp)
-                    Text(line, LcdType.data)
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(label, LcdType.labelStrong)
+                    Ink(c.onSurfaceVariant) { Text(line, LcdType.data) }
                 }
+                Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, tint = c.onSurfaceVariant)
             }
         }
     }
 }
 
-/*
- * a.kv: a key-value row that opens something (Identity, Source, Fonts). It reaches 10dp past
- * the gutter and inverts while focused or held, as rows do. Its value slides when it does not fit.
- */
+// A key-value row that opens something (Identity, Source). Its value scrolls when it does not fit
 @Composable
 fun LinkRow(label: String, value: String, onClick: (() -> Unit)?, modifier: Modifier = Modifier) {
     val interaction = remember { MutableInteractionSource() }
-    val focused by interaction.collectIsFocusedAsState()
-    val pressed by interaction.collectIsPressedAsState()
     val haptics = LocalHaptics.current
     Box(
-        modifier.bleed(10.dp).lcdClickable(interaction, outline = false, role = Role.Button, enabled = onClick != null) {
+        modifier.bleed(8.dp).clip(RoundedCornerShape(12.dp)).lcdClickable(interaction, outline = false, role = Role.Button, enabled = onClick != null) {
             haptics.keyPress()
             onClick?.invoke()
         },
     ) {
-        Inverted(focused || pressed) {
-            Kv(label, Modifier.background(LocalLcd.current.ground).padding(horizontal = 10.dp)) {
-                Marquee(value, LcdType.data, Modifier.weight(1f), end = true)
-                // The > says the row opens something, as Home's rows do; outside the marquee, so it never slides away
-                if (onClick != null) Text(" >", LcdType.data, Modifier.clearAndSetSemantics {})
-            }
+        Kv(label, Modifier.padding(horizontal = 8.dp)) {
+            Ink(MaterialTheme.colorScheme.onSurfaceVariant) { Marquee(value, LcdType.data, Modifier.weight(1f), end = true) }
+            if (onClick != null) Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }
 
 /*
  * A choice from a list: a LinkRow names the choice, and opens this sheet of rows, the chosen
- * one inverted. With nothing to choose, one ghosted line says why.
+ * one highlighted. With nothing to choose, one line says why.
  */
 @Composable
 // [detail] is a fact shown at each option's right (a controller's state)
@@ -600,9 +489,8 @@ fun ChoiceSheet(
     detail: (String) -> String = { "" },
 ) =
     Sheet(open, onDismiss) {
-        Text(title, LcdType.labelStrong)
-        Column(Modifier.bleed(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            // Plain: a ghost's dither knocks the thin VT323 strokes out until it cannot be read
+        Text(title, MaterialTheme.typography.titleLarge)
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             if (options.isEmpty()) Text(empty, LcdType.data, Modifier.padding(horizontal = 10.dp, vertical = 12.dp))
             options.forEach { FileRow(it, detail(it), null, selected = it == chosen, onPick = { onPick(it) }) }
         }
@@ -639,11 +527,12 @@ fun Sheet(
     val state = remember { MutableTransitionState(false) }
     state.targetState = open
     if (!state.currentState && !state.targetState) return
-    val risen by rememberTransition(state, label = "sheet").animateFloat({ stepSpec(4) }, label = "rise") { if (it) 1f else 0f }
+    val reduced = LocalReducedMotion.current
+    val risen by rememberTransition(state, label = "sheet").animateFloat({ if (reduced) snap() else tween(300, easing = FastOutSlowInEasing) }, label = "rise") { if (it) 1f else 0f }
     BackHandler(enabled = open, onBack = onDismiss)
     // The scrim's gesture outlives a recomposition; it has to call the newest onDismiss
     val dismiss by rememberUpdatedState(onDismiss)
-    val ink = LocalLcd.current.ink
+    val handle = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
     // Keys and pads work the sheet alone: focus moves into it as it opens and cannot leave for
     // the screen behind the scrim, where Enter would press something unseen. It lands on
     // [entry], a key, so no field raises the keyboard unasked. After a touch no key can take
@@ -671,7 +560,7 @@ fun Sheet(
         }
     }
     Box(Modifier.fillMaxSize()) {
-        Box(Modifier.fillMaxSize().dither(Dither.D50, LocalLcd.current).pointerInput(Unit) { detectTapGestures { dismiss() } })
+        Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.32f * risen)).pointerInput(Unit) { detectTapGestures { dismiss() } })
         /*
          * The sheet is drawn beside Screen, not in it, so Screen's keyboard padding never reaches
          * it: it pads for the keyboard itself (safeDrawing, the bars, cutout and keyboard as one,
@@ -687,12 +576,21 @@ fun Sheet(
                     val p = measurable.measure(constraints)
                     layout(p.width, p.height) { p.place(0, ((1 - risen) * p.height).roundToInt()) }
                 }
-                .background(LocalLcd.current.ground)
-                .drawBehind { drawRect(ink, size = Size(size.width, Lcd.pixel.toPx())) }
+                .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
+                .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                // The drag handle, Material's 32x4 pill
+                .drawBehind {
+                    drawRoundRect(
+                        handle,
+                        topLeft = Offset((size.width - 32.dp.toPx()) / 2, 16.dp.toPx()),
+                        size = Size(32.dp.toPx(), 4.dp.toPx()),
+                        cornerRadius = CornerRadius(2.dp.toPx()),
+                    )
+                }
                 .pointerInput(Unit) { detectTapGestures {} }
                 // safeDrawing holds the keyboard too; the sides keep clear of a landscape cutout and bar
                 .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom))
-                .padding(Lcd.gutter)
+                .padding(start = 24.dp, end = 24.dp, top = 36.dp, bottom = 24.dp)
                 .focusRequester(group)
                 .focusProperties {
                     onExit = {
@@ -707,27 +605,22 @@ fun Sheet(
                 .focusable(),
             verticalArrangement = Arrangement.spacedBy(Lcd.section),
         ) {
-            Column(
-                Modifier.weight(1f, fill = false).lcdScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(Lcd.section),
-                content = content,
-            )
+            Ink(MaterialTheme.colorScheme.onSurface, MaterialTheme.colorScheme.surfaceContainerLow) {
+                Column(
+                    Modifier.weight(1f, fill = false).lcdScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(Lcd.section),
+                    content = content,
+                )
+            }
             footer?.let { KeyRow(it) }
         }
     }
 }
 
-// .cells: work long enough to wait on, in whole tenths, so it steps like everything else
+// Work long enough to wait on, in whole tenths
 @Composable
-fun Cells(tenths: Int, modifier: Modifier = Modifier) {
-    val ink = LocalLcd.current.ink
-    Row(
-        modifier.fillMaxWidth().height(28.dp).border(Lcd.pixel, ink).padding(Lcd.pixel),
-        horizontalArrangement = Arrangement.spacedBy(2.dp),
-    ) {
-        repeat(10) { Box(Modifier.weight(1f).fillMaxHeight().then(if (it < tenths) Modifier.background(ink) else Modifier)) }
-    }
-}
+fun Cells(tenths: Int, modifier: Modifier = Modifier) =
+    LinearProgressIndicator(progress = { tenths / 10f }, modifier.fillMaxWidth().height(8.dp), drawStopIndicator = {})
 
 // Who holds the port, as the bottom bar shows it
 sealed interface Port {
@@ -745,206 +638,89 @@ sealed interface Port {
 private data object Failed
 
 /*
- * .strip: Home's bottom bar, flush to the screen edges under a 2dp rule, its ground reaching
- * under the navigation bar. One height in every state, so nothing above it moves: Pin's stage,
- * then a row with what holds the port and Stop all, dashed while there is nothing to stop. A
- * new state cuts the row in over two bands; the stage never cuts, so Pin's moves run on.
- * [binds] counts the times the port left Android (the app thuds for those, so a replug ending
- * here only ticks); [failed] counts failed commands, each one running Pin into the port's edge
- * while the row says Failed, for 2.4s or until the next command starts.
+ * Home's bottom bar: a tonal surface flush to the screen edges, its ground reaching under the
+ * navigation bar. One height in every state, so nothing above it moves: what holds the port and
+ * Stop all, disabled while there is nothing to stop. [binds] counts the times the port left
+ * Android (the app thuds for those, so a replug ending here only ticks); [failed] counts failed
+ * commands, each one showing Failed for 2.4s or until the next command starts.
  */
 @Composable
 fun BottomBar(port: Port, onStopAll: () -> Unit, modifier: Modifier, binds: Int, failed: Int) {
+    val haptics = LocalHaptics.current
     // A failure from before the bar was drawn (Home opened again) is not played
     var seenFails by remember { mutableIntStateOf(failed) }
-    var bonking by remember { mutableStateOf(false) }
+    var failing by remember { mutableStateOf(false) }
     LaunchedEffect(failed) {
         if (failed <= seenFails) return@LaunchedEffect
         seenFails = failed
-        bonking = true
+        failing = true
         delay(BONK_MS)
-        bonking = false
+        failing = false
     }
     val busy = port is Port.Replugging || port is Port.Stopping
     // The next command ends the failure, so a short one never brings Failed back after it
-    LaunchedEffect(busy) { if (busy) bonking = false }
-    val failing = bonking && !busy
-    val row: Any = if (failing) Failed else port
-    val rule = LocalLcd.current.ink
-    Inverted(busy) {
-        Column(
-            modifier
-                .fillMaxWidth()
-                .background(LocalLcd.current.ground)
-                .drawBehind { drawRect(rule, size = Size(size.width, Lcd.pixel.toPx())) }
-                // Its content keeps clear of the navigation bar and a landscape cutout; its rule does not
-                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom))
-                .padding(start = Lcd.gutter, end = Lcd.gutter, top = 14.dp, bottom = Lcd.gutter),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            PinStage(port, failing, binds)
-            Redraw(row, back = false, modifier = Modifier.fillMaxWidth(), frames = 2) { shown ->
-                val (word, detail) = when (shown) {
-                    is Port.Bound -> "Bound" to shown.udc
-                    is Port.Replugging -> "Replugging" to shown.command
-                    is Port.Stopping -> "Stopping" to shown.command
+    LaunchedEffect(busy) { if (busy) failing = false }
+    // A replug that ends bound ticks; a real bind already thudded, from the app
+    var seenBinds by remember { mutableIntStateOf(binds) }
+    val bound = port is Port.Bound
+    LaunchedEffect(bound) {
+        if (bound && binds <= seenBinds && seenBinds >= 0) haptics.tick()
+        seenBinds = binds
+    }
+    val row: Any = if (failing && !busy) Failed else port
+    val c = MaterialTheme.colorScheme
+    Surface(modifier.fillMaxWidth(), color = c.surfaceContainer, shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)) {
+        Ink(c.onSurface, c.surfaceContainer) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    // Its content keeps clear of the navigation bar and a landscape cutout
+                    .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom))
+                    .padding(start = 20.dp, end = 16.dp, top = 16.dp, bottom = 16.dp)
+                    .heightIn(min = Lcd.touch + 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(Lcd.tight),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                val (word, detail) = when (row) {
+                    is Port.Bound -> "Bound" to row.udc
+                    is Port.Replugging -> "Replugging" to row.command
+                    is Port.Stopping -> "Stopping" to row.command
                     Failed -> "Failed" to ""
-                    is Port.Android -> "Port with Android" to shown.detail
+                    is Port.Android -> "Port with Android" to row.detail
                     else -> "Port with Android" to ""
                 }
-                Row(
-                    Modifier.fillMaxWidth().heightIn(min = Lcd.touch + 4.dp).background(LocalLcd.current.ground),
-                    horizontalArrangement = Arrangement.spacedBy(Lcd.tight),
-                    verticalAlignment = Alignment.CenterVertically,
+                Box(
+                    Modifier.size(40.dp).background(
+                        when (row) {
+                            is Port.Bound -> c.primary
+                            Failed -> c.error
+                            else -> c.secondaryContainer
+                        },
+                        CircleShape,
+                    ),
+                    contentAlignment = Alignment.Center,
                 ) {
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(Lcd.lines)) {
-                        Text(word, LcdType.labelStrong, cursor = shown is Port.Replugging || shown is Port.Stopping)
-                        // Always there, empty with Android, so the row never changes height
-                        Marquee(detail, LcdType.data, Modifier.fillMaxWidth())
+                    when (row) {
+                        is Port.Replugging, is Port.Stopping -> CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.5.dp, color = c.onSecondaryContainer)
+                        is Port.Bound -> Icon(Icons.Rounded.Usb, null, tint = c.onPrimary)
+                        Failed -> Icon(Icons.Rounded.ErrorOutline, null, tint = c.onError)
+                        else -> Icon(Icons.Rounded.PhoneAndroid, null, tint = c.onSecondaryContainer)
                     }
-                    // Live whenever the gadget really is bound, Failed showing or not
-                    Key("Stop all", Modifier.widthIn(min = 140.dp), enabled = port is Port.Bound, haptic = { gestureEnd() }, onClick = onStopAll)
                 }
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(word, LcdType.labelStrong)
+                    // Always there, empty with Android, so the row never changes height
+                    Ink(c.onSurfaceVariant) { Marquee(detail, LcdType.data, Modifier.fillMaxWidth()) }
+                }
+                // Live whenever the gadget really is bound, Failed showing or not
+                Key("Stop all", Modifier.widthIn(min = 120.dp), primary = true, enabled = port is Port.Bound, haptic = { gestureEnd() }, onClick = onStopAll)
             }
         }
     }
 }
 
-// One failure's run at the port, as the bar's row says Failed
+// How long a failure shows in the bar
 private const val BONK_MS = 2400L
-
-/*
- * Pin acts out the port on a 72dp stage under the host's port: he dozes at home while Android
- * holds it, walks over and hops under it while a command runs, plugs in the moment the gadget
- * is bound (a thud when the port left Android, a tick when a replug ends), tugs while a stop
- * runs and pops out and walks home after it, and on a failure runs into the port's edge and
- * sees stars. Every move is a cut on the frame clock; with reduced motion he is put straight
- * where each state leaves him.
- */
-@Composable
-private fun PinStage(port: Port, bonking: Boolean, binds: Int) {
-    val reduced = LocalReducedMotion.current
-    val haptics = LocalHaptics.current
-    val ink = LocalLcd.current.ink
-    val ground = LocalLcd.current.ground
-    BoxWithConstraints(Modifier.fillMaxWidth().height(72.dp)) {
-        val home = 4.dp
-        val mid = maxWidth / 2
-        // Under the port, so a plug-in is straight up
-        val dock = mid - 16.dp
-        var x by remember { mutableStateOf(if (port is Port.Android) home else dock) }
-        var lift by remember { mutableStateOf(0.dp) }
-        var plugged by remember { mutableStateOf(port is Port.Bound) }
-        var dozing by remember { mutableStateOf(port is Port.Android) }
-        var dizzy by remember { mutableStateOf(false) }
-        var seenBinds by remember { mutableIntStateOf(binds) }
-        val pace = 4L * FRAME_MS
-        // A failure is its own state, so the port settling under it does not restart the run
-        LaunchedEffect(if (bonking) Failed else port::class, dock) {
-            if (!bonking) dizzy = false
-            // 20dp a step, every 4 frames, hopping on every other one
-            suspend fun walk(to: Dp) {
-                dozing = false
-                if (reduced) {
-                    x = to
-                    return
-                }
-                var step = 0
-                while (x != to) {
-                    val d = (to - x).value
-                    x = if (kotlin.math.abs(d) <= 20f) to else x + (if (d > 0) 20.dp else (-20).dp)
-                    lift = if (step++ % 2 == 0) 6.dp else 0.dp
-                    delay(pace)
-                }
-                lift = 0.dp
-            }
-            suspend fun popOut() {
-                if (!plugged) return
-                plugged = false
-                lift = 0.dp
-                if (!reduced) delay(pace)
-            }
-            // Up and down on the spot until the state changes: hopping, or tugging at the plug
-            suspend fun bob(height: Dp) {
-                if (reduced) return
-                while (true) {
-                    lift = height
-                    delay(FRAME_MS * 5L)
-                    lift = 0.dp
-                    delay(FRAME_MS * 5L)
-                }
-            }
-            when {
-                // Dizzy until the bar's timer ends the failure, which restarts this as the real state.
-                // Still bound, he stays plugged in: popping out would replug him with a tick after
-                bonking && plugged && port is Port.Bound -> dizzy = true
-                bonking -> {
-                    popOut()
-                    walk(mid - 52.dp)
-                    if (!reduced) {
-                        lift = 20.dp; delay(pace)
-                        lift = 14.dp; delay(pace)
-                        lift = 0.dp
-                    }
-                    dizzy = true
-                }
-                port is Port.Bound -> {
-                    if (!plugged) {
-                        // The moment the gadget is bound, wherever he got to
-                        dozing = false
-                        x = dock
-                        lift = 0.dp
-                        plugged = true
-                        // A real bind already thudded, from the app; a replug ending ticks
-                        if (binds <= seenBinds) haptics.tick()
-                    }
-                    seenBinds = binds
-                }
-                port is Port.Replugging -> {
-                    popOut()
-                    walk(dock)
-                    bob(8.dp)
-                }
-                port is Port.Stopping -> if (plugged) bob((-4).dp) else {
-                    walk(dock)
-                    bob(8.dp)
-                }
-                else -> {
-                    popOut()
-                    walk(home)
-                    dozing = true
-                }
-            }
-        }
-        val sprite = when {
-            dizzy -> Sprites.PinDizzy
-            plugged -> Sprites.PinHappy
-            dozing -> Sprites.PinBlink
-            else -> Sprites.Pin
-        }
-        SpriteIcon(sprite, Lcd.pixel, Modifier.offset { IntOffset(x.roundToPx(), ((if (plugged) 10.dp else 34.dp) - lift).roundToPx()) })
-        // The host's port, its slot filled once he is in it
-        Box(Modifier.offset(mid - 20.dp, 0.dp).size(40.dp, 16.dp).background(ink)) {
-            Box(Modifier.offset(6.dp, 5.dp).size(28.dp, 6.dp).background(if (plugged) ink else ground))
-        }
-        // The floor he walks on, dotted
-        Box(Modifier.align(Alignment.BottomStart).fillMaxWidth().height(Lcd.pixel).dashes(ink))
-        // Off at rest, so reduced motion shows none
-        if (plugged && loop(2600) { it in 40 until 360 }) {
-            SpriteIcon(Sprites.Spark, Lcd.pixel, Modifier.offset(mid - 43.dp, 6.dp))
-            SpriteIcon(Sprites.Spark, Lcd.pixel, Modifier.offset(mid + 29.dp, 6.dp))
-        }
-        if (dizzy) {
-            val sway = loop(600) { if (it < 300) 0.dp else 14.dp }
-            SpriteIcon(Sprites.Spark, Lcd.pixel, Modifier.offset { IntOffset((x + sway).roundToPx(), 12.dp.roundToPx()) })
-        }
-        if (dozing) {
-            val rise = loop(1800) { it / 600 }
-            // VT323 keeps its case; Silkscreen would draw a Z
-            Text("z", LcdType.data, Modifier.offset(home + 34.dp + 4.dp * rise, 22.dp - 8.dp * rise))
-        }
-    }
-}
 
 /*
  * The error shake: Reject, and the element steps 2dp left, 2dp right and home, a frame each.
@@ -980,12 +756,13 @@ fun Modifier.shake(shake: Shake): Modifier = composed {
 }
 
 /*
- * .fault: a failed command, under the element acted on: stderr's last line (up to three lines)
- * and a LOG tag. It is a key that opens Log, and it stays until the next action.
+ * A failed command, under the element acted on: stderr's last line (up to three lines) and a Log
+ * label. It is a key that opens Log, and it stays until the next action.
  */
 @Composable
 fun Fault(message: String, onLog: (() -> Unit)?, modifier: Modifier = Modifier) = InvertedKey(onLog, modifier, Alignment.Top) {
+    Icon(Icons.Rounded.ErrorOutline, null)
     Text(message, LcdType.data, Modifier.weight(1f), maxLines = 3)
-    // The tag says where it leads; a fault with nothing to open does not promise it
-    if (onLog != null) Inverted { Text("Log", LcdType.labelStrong, Modifier.background(LocalLcd.current.ground).padding(horizontal = 6.dp)) }
+    // The label says where it leads; a fault with nothing to open does not promise it
+    if (onLog != null) Text("Log", MaterialTheme.typography.labelLarge)
 }

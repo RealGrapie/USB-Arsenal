@@ -48,6 +48,11 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.material3.Surface
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.shape.RoundedCornerShape
 import kotlinx.coroutines.Job
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.runtime.rememberCoroutineScope
@@ -289,12 +294,15 @@ private fun Welcome(next: () -> Unit) {
             Spacer(Modifier.weight(1f))
             Text("v${BuildConfig.VERSION_NAME}", LcdType.data, Modifier.from(0))
         }
-        Pin(8.dp, Modifier.from(1))
-        Text("USB\nArsenal", LcdType.hero, Modifier.from(2))
-        Column(Modifier.from(3)) {
-            Feature(Sprites.Storage, "boot an iso or share a disk")
-            Feature(Sprites.Tether, "network over the usb cable")
-            Feature(Sprites.Hid, "keyboard and mouse on the host")
+        Ink(MaterialTheme.colorScheme.primary) { Pin(6.dp, Modifier.from(1)) }
+        Text("USB Arsenal", LcdType.hero, Modifier.from(2))
+        Surface(Modifier.from(2), shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.primary) {
+            Ink(MaterialTheme.colorScheme.onPrimary) { Text("M3", MaterialTheme.typography.titleMedium, Modifier.padding(horizontal = 12.dp, vertical = 4.dp)) }
+        }
+        Column(Modifier.from(3), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Feature(Sprites.Storage, "Boot an ISO or share a disk")
+            Feature(Sprites.Tether, "Network over the USB cable")
+            Feature(Sprites.Hid, "Keyboard and mouse on the host")
         }
     }
 }
@@ -305,8 +313,10 @@ private fun Feature(sprite: Sprite, text: String) = Row(
     horizontalArrangement = Arrangement.spacedBy(Lcd.tight),
     verticalAlignment = Alignment.CenterVertically,
 ) {
-    Box(Modifier.size(32.dp), contentAlignment = Alignment.Center) { SpriteIcon(sprite, 2.dp) }
-    Text(text, LcdType.data)
+    Box(Modifier.size(44.dp).background(MaterialTheme.colorScheme.secondaryContainer, CircleShape), contentAlignment = Alignment.Center) {
+        Ink(MaterialTheme.colorScheme.onSecondaryContainer) { SpriteIcon(sprite, 2.dp) }
+    }
+    Text(text, LcdType.label)
 }
 
 private const val ASKING = "# checking root access"
@@ -636,16 +646,17 @@ private fun ControllerRow(udc: Udc, picked: Boolean, rule: Boolean, modifier: Mo
     Box(
         modifier
             // The 2dp rule between rows, as Home's
-            .then(if (rule) Modifier.drawWithContent { drawContent(); drawRect(ink, size = Size(size.width, Lcd.pixel.toPx())) } else Modifier)
+            .padding(top = if (rule) 8.dp else 0.dp)
+            .clip(RoundedCornerShape(20.dp))
             .lcdClickable(interaction, outline = false, role = Role.RadioButton) {
                 haptics.tick()
                 onPick()
             }
             .semantics { selected = picked },
     ) {
-        Inverted(picked || focused || pressed) {
+        Inverted(picked || focused) {
             Row(
-                Modifier.fillMaxWidth().heightIn(min = Lcd.row).background(LocalLcd.current.ground).padding(10.dp),
+                Modifier.fillMaxWidth().heightIn(min = Lcd.row).background(if (picked || focused) LocalLcd.current.ground else MaterialTheme.colorScheme.surfaceContainerLow).padding(16.dp),
                 horizontalArrangement = Arrangement.spacedBy(Lcd.tight),
                 verticalAlignment = Alignment.CenterVertically,
             ) {

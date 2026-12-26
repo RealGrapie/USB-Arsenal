@@ -32,7 +32,7 @@ android {
     compileSdk = 37
 
     defaultConfig {
-        applicationId = "com.usbarsenal.app"
+        applicationId = "com.grapie.usbarsenal"
         minSdk = 26
         targetSdk = 37
         versionName = uaVersion.joinToString(".")
@@ -45,9 +45,22 @@ android {
     // carry it too, as in Droidspaces: one signature, so either installs over the other
     val keystore = rootProject.file("../droidspaces.keystore")
     val password = secret("KEYSTORE_PASSWORD")
-    val signed = keystore.exists() && !password.isNullOrEmpty()
+    // Android/keystore.properties (gitignored: storeFile, storePassword, keyAlias, keyPassword) wins over Droidspaces' key
+    val grapie = Properties().apply {
+        rootProject.file("keystore.properties").takeIf { it.exists() }?.inputStream()?.use(::load)
+    }.takeIf { it.getProperty("storeFile") != null }
+    val signed = grapie != null || (keystore.exists() && !password.isNullOrEmpty())
     signingConfigs {
-        if (signed) {
+        if (grapie != null) {
+            create("release") {
+                storeFile = file(grapie.getProperty("storeFile"))
+                storePassword = grapie.getProperty("storePassword")
+                keyAlias = grapie.getProperty("keyAlias")
+                keyPassword = grapie.getProperty("keyPassword")
+                enableV2Signing = true
+                enableV3Signing = true
+            }
+        } else if (signed) {
             val alias = secret("KEY_ALIAS") ?: "droidspaces"
             val keyPassword = secret("KEY_PASSWORD") ?: password
             listOf(getByName("debug"), create("release")).forEach {
@@ -159,6 +172,10 @@ androidComponents {
 dependencies {
     implementation(platform("androidx.compose:compose-bom:2026.09.00"))
     implementation("androidx.compose.foundation:foundation")
+    implementation("androidx.compose.material3:material3")
+    implementation("androidx.compose.material:material-icons-extended")
+    // Material 3 schemes from a seed colour, for the palettes on phones without dynamic colour
+    implementation("com.materialkolor:material-kolor:5.0.1")
     implementation("androidx.activity:activity-compose:1.13.0")
 
     testImplementation("junit:junit:4.13.2")
