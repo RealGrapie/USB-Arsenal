@@ -38,6 +38,7 @@ val uaGitRev = gitRev(rootProject.file(".."))
 android {
     namespace = "com.usbarsenal.app"
     compileSdk = 37
+    compileSdkMinor = 1
 
     defaultConfig {
         applicationId = "com.grapie.usbarsenal"
