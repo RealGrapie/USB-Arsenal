@@ -1,9 +1,13 @@
-<img src="docs/resources/readme/hero.png" alt="USB Arsenal: boot an ISO or share a disk, network over the USB cable, keyboard and mouse on the host" width="100%">
+<img src="docs/resources/readme/hero.png" alt="USB Arsenal M3: boot an ISO or share a disk, network over the USB cable, keyboard and mouse on the host" width="100%">
 
-[![Latest release](https://img.shields.io/github/v/release/ravindu644/USB-Arsenal?label=Release&style=for-the-badge)](https://github.com/ravindu644/USB-Arsenal/releases/latest)
+[![Latest release](https://img.shields.io/github/v/release/RealGrapie/USB-Arsenal?label=Release&style=for-the-badge)](https://github.com/RealGrapie/USB-Arsenal/releases/latest)
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg?style=for-the-badge)](./LICENSE)
 
-# USB Arsenal
+# USB Arsenal M3
+
+An unofficial fork of [ravindu644/USB-Arsenal](https://github.com/ravindu644/USB-Arsenal) with a
+Material Design 3 app: light, dark and AMOLED themes, colours from the wallpaper or one of nine
+palettes. It installs beside the original app and shares its backend.
 
 USB Arsenal turns a rooted Android phone into several USB devices at once, over the one cable:
 a drive or CD-ROM holding any image, a network adapter that shares the phone's internet, and a
@@ -24,7 +28,7 @@ file transfer work again.
 
 1. You need a rooted phone on Android 8 or newer, with a kernel that has USB configfs. The app
    checks it for you ([kernel requirements](kernel-patches/README.md)).
-2. Install the APK from the [latest release](https://github.com/ravindu644/USB-Arsenal/releases/latest),
+2. Install the APK from the [latest release](https://github.com/RealGrapie/USB-Arsenal/releases/latest),
    grant it root, and let it install the backend.
 3. Put an ISO or a disk image in `/sdcard/USB-Arsenal/Disks`, pick it in **Storage**, flip
    **Storage** on Home, press **Start** and plug the phone in.

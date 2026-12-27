@@ -38,6 +38,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameMillis
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.draw.drawBehind
@@ -70,7 +76,6 @@ import com.usbarsenal.app.lcd.Lcd
 import com.usbarsenal.app.lcd.LcdType
 import com.usbarsenal.app.lcd.LocalHaptics
 import com.usbarsenal.app.lcd.LocalLcd
-import com.usbarsenal.app.lcd.focusOutline
 import com.usbarsenal.app.lcd.focusTick
 import com.usbarsenal.app.lcd.lcdClickable
 import kotlinx.coroutines.Job
@@ -343,19 +348,18 @@ private fun PickRow(label: String, value: String, onClick: () -> Unit) {
     val pressed by interaction.collectIsPressedAsState()
     val haptics = LocalHaptics.current
     Box(Modifier.lcdClickable(interaction, outline = false, role = Role.Button) { haptics.keyPress(); onClick() }) {
-        Inverted(focused || pressed) {
+        Inverted(focused) {
             val lcd = LocalLcd.current
-            // Border drawn inside the inversion, so it stays visible when the row flips
-            Kv(label, Modifier.border(Lcd.pixel, lcd.ink).background(lcd.ground).padding(horizontal = 10.dp)) {
+            Kv(label, Modifier.clip(RoundedCornerShape(12.dp)).background(if (focused) lcd.ground else MaterialTheme.colorScheme.surfaceContainerLow).padding(horizontal = 12.dp)) {
                 Marquee(value, LcdType.data, Modifier.weight(1f), end = true)
-                Text(" >", LcdType.data)
+                Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
     }
 }
 
 /*
- * The editor: a framed box with a line-number gutter beside the text, both in VT323 so the numbers
+ * The editor: a framed box with a line-number gutter beside the text, both monospaced so the numbers
  * line up with the lines. The field fills the box, so a tap anywhere opens the keyboard and places
  * the cursor; it grows past the box for a long script, scrolled with the gutter by the one scroll.
  * A soft-wrapped long line offsets the gutter, but .qk lines are short.
@@ -363,6 +367,7 @@ private fun PickRow(label: String, value: String, onClick: () -> Unit) {
 @Composable
 private fun CodeEditor(text: String, onChange: (String) -> Unit, modifier: Modifier = Modifier) {
     val ink = LocalLcd.current.ink
+    val rule = MaterialTheme.colorScheme.outline
     val scroll = rememberScrollState()
     val interaction = remember { MutableInteractionSource() }
     val focused by interaction.collectIsFocusedAsState()
@@ -384,8 +389,9 @@ private fun CodeEditor(text: String, onChange: (String) -> Unit, modifier: Modif
     }
     BoxWithConstraints(
         modifier
-            .border(Lcd.pixel, ink)
-            .then(if (focused) Modifier.focusOutline(ink) else Modifier),
+            .clip(RoundedCornerShape(16.dp))
+            .background(MaterialTheme.colorScheme.surfaceContainerLow)
+            .border(if (focused) 2.dp else Lcd.pixel, if (focused) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(16.dp)),
     ) {
         val inner = (maxHeight - 20.dp).coerceAtLeast(0.dp)
         Row(Modifier.verticalScroll(scroll).padding(10.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -394,12 +400,12 @@ private fun CodeEditor(text: String, onChange: (String) -> Unit, modifier: Modif
             // number a real line, a wrapped line's rows left blank, read off the field's layout
             Text(
                 numbers,
-                LcdType.data.copy(textAlign = TextAlign.End),
+                LcdType.mono.copy(textAlign = TextAlign.End),
                 Modifier
                     .widthIn(min = 24.dp)
                     .drawBehind {
                         val x = size.width - Lcd.pixel.toPx()
-                        drawRect(ink, topLeft = Offset(x, 0f), size = Size(Lcd.pixel.toPx(), size.height))
+                        drawRect(rule, topLeft = Offset(x, 0f), size = Size(Lcd.pixel.toPx(), size.height))
                     }
                     .padding(end = 6.dp),
             )
@@ -411,7 +417,7 @@ private fun CodeEditor(text: String, onChange: (String) -> Unit, modifier: Modif
                         if (it.text != text) onChange(it.text)
                     },
                     Modifier.weight(1f).heightIn(min = inner).bringIntoViewRequester(bring).focusTick(),
-                    textStyle = LcdType.data.copy(color = ink),
+                    textStyle = LcdType.mono.copy(color = ink),
                     keyboardOptions = CODE,
                     interactionSource = interaction,
                     cursorBrush = SolidColor(ink),

@@ -16,19 +16,16 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import com.usbarsenal.app.lcd.LocalLcd
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.unit.dp
+import androidx.compose.material3.MaterialTheme
 import com.usbarsenal.app.BuildConfig
 import com.usbarsenal.app.R
 import com.usbarsenal.app.plural
 import com.usbarsenal.app.str
 import com.usbarsenal.app.backend.Backend
 import com.usbarsenal.app.backend.BackendState
-import com.usbarsenal.app.lcd.Lcd
 import com.usbarsenal.app.lcd.FRAME_MS
 import com.usbarsenal.app.lcd.LcdType
 import com.usbarsenal.app.lcd.Pin
@@ -132,21 +129,20 @@ fun HomeScreen(open: (Fn) -> Unit, openLog: () -> Unit, openSettings: () -> Unit
         Screen(bottomBar = { BottomBar(port, { stopAll() }, start, Modifier.shake(barShake), Gadget.binds, Gadget.fails, working = busy != null) }) {
             Top {
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Pin(2.dp)
-                    Text(str(R.string.app_name), LcdType.labelStrong)
+                    Ink(MaterialTheme.colorScheme.primary) { Pin(2.dp) }
+                    Text(str(R.string.app_name), MaterialTheme.typography.titleLarge)
                 }
-                Text("v${BuildConfig.VERSION_NAME}", LcdType.data)
+                Ink(MaterialTheme.colorScheme.onSurfaceVariant) { Text("v${BuildConfig.VERSION_NAME}", LcdType.data) }
             }
             Text(
                 when {
                     up > 0 -> plural(R.plurals.home_up, up)
                     picked.isNotEmpty() -> plural(R.plurals.home_set, picked.size)
                     else -> str(R.string.home_idle)
-                },
+                }.replaceFirstChar(Char::titlecase),
                 LcdType.hero,
             )
-            val ink = LocalLcd.current.ink
-            Column(Modifier.bleed(10.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Fn.entries.forEachIndexed { i, fn ->
                     val shake = rememberShake()
                     val mine = fault?.takeIf { it.where == fn }
@@ -169,8 +165,6 @@ fun HomeScreen(open: (Fn) -> Unit, openLog: () -> Unit, openSettings: () -> Unit
                         onOpen = { open(fn) },
                         modifier = Modifier
                             .drawnFrom(i, shown)
-                            // A rule over every row but the first; inside drawnFrom, so it comes in with its row
-                            .then(if (i > 0) Modifier.drawWithContent { drawContent(); drawRect(ink, size = Size(size.width, Lcd.pixel.toPx())) } else Modifier)
                             .shake(shake)
                             .then(if (i == 0) Modifier.focusRequester(first) else Modifier)
                             .opener("home/${fn.name}"),

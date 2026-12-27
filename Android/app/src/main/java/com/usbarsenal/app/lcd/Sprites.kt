@@ -1,6 +1,24 @@
 package com.usbarsenal.app.lcd
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.HelpOutline
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.rounded.Album
+import androidx.compose.material.icons.rounded.CloseFullscreen
+import androidx.compose.material.icons.rounded.Eject
+import androidx.compose.material.icons.rounded.Keyboard
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.OpenInFull
+import androidx.compose.material.icons.rounded.SettingsEthernet
+import androidx.compose.material.icons.rounded.Terminal
+import androidx.compose.material.icons.rounded.Usb
+import androidx.compose.material3.Icon
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
@@ -15,6 +33,8 @@ import kotlin.math.max
 
 // A bitmap written as rows of '#' (lit) and '.' (unlit), turned into one path of 1x1 cells
 class Sprite(rows: List<String>) {
+    // The Material symbol drawn in its place; a sprite without one (Pin) keeps its pixels
+    var icon: ImageVector? = null
     val width = rows.maxOf { it.length }
     val height = rows.size
     internal val path = Path().apply {
@@ -40,6 +60,17 @@ class Sprite(rows: List<String>) {
 @Composable
 fun SpriteIcon(sprite: Sprite, cell: Dp, modifier: Modifier = Modifier) {
     val color = LocalLcd.current.ink
+    sprite.icon?.let {
+        // The pixel cell said how big the sprite was meant to read; Material icons come in these sizes
+        val size = when {
+            cell <= 2.dp -> 24.dp
+            cell <= 3.dp -> 32.dp
+            cell <= 4.dp -> 40.dp
+            else -> 56.dp
+        }
+        Icon(it, contentDescription = null, modifier.size(size), tint = color)
+        return
+    }
     Canvas(modifier.size(cell * sprite.width, cell * sprite.height)) {
         val px = max(1f, floor(cell.toPx()))
         val left = floor((size.width - px * sprite.width) / 2)
@@ -297,4 +328,22 @@ object Sprites {
             "....##..",
         ),
     )
+
+    init {
+        Storage.icon = Icons.Rounded.Album
+        Stick.icon = Icons.Rounded.Usb
+        StickLocked.icon = Icons.Rounded.Lock
+        Tether.icon = Icons.Rounded.SettingsEthernet
+        Hid.icon = Icons.Rounded.Keyboard
+        Usb.icon = Icons.Rounded.Usb
+        Eject.icon = Icons.Rounded.Eject
+        Question.icon = Icons.AutoMirrored.Rounded.HelpOutline
+        Duck.icon = Icons.Rounded.Terminal
+        ArrowUp.icon = Icons.Rounded.KeyboardArrowUp
+        ArrowDown.icon = Icons.Rounded.KeyboardArrowDown
+        ArrowLeft.icon = Icons.AutoMirrored.Rounded.KeyboardArrowLeft
+        ArrowRight.icon = Icons.AutoMirrored.Rounded.KeyboardArrowRight
+        Expand.icon = Icons.Rounded.OpenInFull
+        Collapse.icon = Icons.Rounded.CloseFullscreen
+    }
 }

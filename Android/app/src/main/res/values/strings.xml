@@ -2,7 +2,7 @@
 <resources>
     <!-- Words more than one screen uses. DESIGN.md's Copy section is the voice: short, lowercase
          where the screen shows it lowercase; a Silkscreen label is drawn uppercase whatever it says -->
-    <string name="app_name" translatable="false">USB Arsenal</string>
+    <string name="app_name" translatable="false">USB Arsenal M3</string>
     <string name="common_log">Log</string>
     <string name="common_settings">Settings</string>
     <!-- Bottom keys -->

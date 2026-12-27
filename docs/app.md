@@ -15,7 +15,7 @@ ISO, see the [recipes](recipes.md).
 ## Install and first launch
 
 Download `usb-arsenal-v<version>-<hash>.apk` from the
-[latest release](https://github.com/ravindu644/USB-Arsenal/releases/latest) and install it. A
+[latest release](https://github.com/RealGrapie/USB-Arsenal/releases/latest) and install it. A
 newer build always installs over an older one.
 
 The first launch walks you through four steps:

@@ -16,3 +16,7 @@ compile_commands.json
 
 # Signing keys never go in the repo
 *.keystore
+
+# Local notes and test builds
+CLAUDE.local.md
+/*.apk

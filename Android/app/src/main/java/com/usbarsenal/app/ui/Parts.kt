@@ -99,6 +99,27 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material3.Button
+import androidx.compose.material3.ElevatedCard
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LocalContentColor
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.draw.clip
 import com.usbarsenal.app.lcd.FRAME_MS
 import com.usbarsenal.app.lcd.Haptics
 import com.usbarsenal.app.lcd.Inverted
@@ -315,7 +336,7 @@ fun Text(
     cursorSpace: Boolean = false,
     maxLines: Int = Int.MAX_VALUE,
 ) {
-    val shown = if (style.fontFamily == LcdType.data.fontFamily) text else text.uppercase()
+    val shown = text
     val ink = LocalLcd.current.ink
     if (!cursor && !cursorSpace && typed >= shown.length) {
         BasicText(shown, modifier, style.copy(color = ink), maxLines = maxLines, overflow = TextOverflow.Clip)
@@ -324,7 +345,7 @@ fun Text(
     // 4dp gap plus the 10x16 block, as .blk's margin and size; on Jersey 10 it is .32em by .62em
     // on the baseline, as .big .blk
     val density = LocalDensity.current
-    val big = style.fontFamily == LcdType.hero.fontFamily
+    val big = style.fontSize.value >= 40f
     val block = with(density) {
         if (big) DpSize((style.fontSize * 0.32f).toDp(), (style.fontSize * 0.62f).toDp()) else BLK
     }
@@ -400,34 +421,24 @@ fun <T> Redraw(
     frames: Int = 4,
     content: @Composable (T) -> Unit,
 ) {
-    val spec = stepSpec<Float>(frames)
-    val ground = LocalLcd.current.ground
+    val reduced = LocalReducedMotion.current
     AnimatedContent(
         target,
-        // No size animation: a shorter state simply cuts in
-        transitionSpec = { (EnterTransition.None togetherWith ExitTransition.KeepUntilTransitionsFinished) using null },
+        modifier,
+        transitionSpec = {
+            if (reduced) {
+                EnterTransition.None togetherWith ExitTransition.None
+            } else {
+                // Material's shared axis: the new screen slides in a little from the side it comes from and fades
+                val d = if (back) -1 else 1
+                (fadeIn(tween(210, 90)) + slideInHorizontally(tween(300)) { d * it / 10 }) togetherWith
+                    (fadeOut(tween(90)) + slideOutHorizontally(tween(300)) { -d * it / 10 })
+            }
+        },
         label = "redraw",
     ) { screen ->
-        val painted by transition.animateFloat({ spec }, label = "bands") { if (it == EnterExitState.PreEnter) 0f else 1f }
-        val fromBottom = remember { back }
-        // The screen going away stays drawn under the bands, but no touch reaches it
         val leaving = transition.targetState == EnterExitState.PostExit
-        Box(
-            modifier.then(if (leaving) Modifier.pointerInput(Unit) { swallowTouches() } else Modifier).drawWithContent {
-                // Settled, nothing clips: a focus outline drawn outside the content (the bottom
-                // bar's keys sit flush with its edges) shows whole
-                if (painted >= 1f) {
-                    drawRect(ground)
-                    drawContent()
-                    return@drawWithContent
-                }
-                val h = size.height * painted
-                clipRect(top = if (fromBottom) size.height - h else 0f, bottom = if (fromBottom) size.height else h) {
-                    drawRect(ground)
-                    this@drawWithContent.drawContent()
-                }
-            },
-        ) { content(screen) }
+        Box(Modifier.fillMaxSize().then(if (leaving) Modifier.pointerInput(Unit) { swallowTouches() } else Modifier)) { content(screen) }
     }
 }
 
@@ -442,9 +453,8 @@ fun Cursor(modifier: Modifier = Modifier, size: DpSize = BLK) {
 }
 
 /*
- * .key: the only object with depth. Pressing pushes it into its shadow for as long as it is
- * held (one frame, no easing). A disabled key loses its shadow and its border turns dashed, and
- * cannot take focus.
+ * A Material 3 button: filled for the screen's primary action, tonal for the rest. A disabled key
+ * cannot take focus. [icon] draws in place of the label (arrows), which TalkBack still reads.
  */
 @Composable
 fun Key(
@@ -454,45 +464,42 @@ fun Key(
     enabled: Boolean = true,
     // VirtualKey, unless DESIGN.md's haptics table names another effect for what the key does
     haptic: Haptics.() -> Unit = { keyPress() },
-    // Keys in a grid of many sit closer to their label; [icon] draws in place of it (arrows)
-    padding: Dp = 14.dp,
+    padding: Dp = 16.dp,
     icon: Sprite? = null,
     minHeight: Dp = Lcd.touch,
     onClick: () -> Unit,
 ) {
-    val interaction = remember { MutableInteractionSource() }
-    val pressed by interaction.collectIsPressedAsState()
     val haptics = LocalHaptics.current
-    val c = LocalLcd.current
-    val filled = primary && enabled
-    val depth = Lcd.keyDepth
-    Box(
-        modifier
-            .offset { if (pressed && enabled) IntOffset(depth.roundToPx(), depth.roundToPx()) else IntOffset.Zero }
-            .drawBehind {
-                if (enabled && !pressed) drawRect(c.ink, topLeft = Offset(depth.toPx(), depth.toPx()), size = size)
-            }
-            .lcdClickable(interaction, outline = true, role = Role.Button, enabled = enabled) {
-                haptics.haptic()
-                onClick()
-            }
-            .background(if (filled) c.ink else c.ground)
-            .then(if (enabled) Modifier.border(Lcd.pixel, c.ink) else Modifier.dashedRect(c.ink, -Lcd.pixel))
-            .heightIn(min = minHeight)
-            .padding(horizontal = padding)
-            .semantics { if (icon != null) contentDescription = label },
-        contentAlignment = Alignment.Center,
-    ) {
-        Inverted(filled) { if (icon != null) SpriteIcon(icon, 2.dp) else Text(label, LcdType.labelStrong, maxLines = 1) }
+    val click = {
+        haptics.haptic()
+        onClick()
     }
+    val m = modifier.heightIn(min = minHeight).semantics { if (icon != null) contentDescription = label }
+    val pad = PaddingValues(horizontal = padding, vertical = 8.dp)
+    val body: @Composable RowScope.() -> Unit = {
+        CompositionLocalProvider(LocalLcd provides LocalLcd.current.copy(ink = LocalContentColor.current)) {
+            if (icon != null) SpriteIcon(icon, 2.dp) else Text(label, MaterialTheme.typography.labelLarge, maxLines = 1)
+        }
+    }
+    // Keys packed in a grid (the keyboard) are squarer, as a keyboard's are
+    val shape = if (padding < 8.dp) RoundedCornerShape(10.dp) else CircleShape
+    if (primary) Button(click, m, enabled = enabled, shape = shape, contentPadding = pad, content = body)
+    else FilledTonalButton(click, m, enabled = enabled, shape = shape, contentPadding = pad, content = body)
 }
 
-// "< Back" in the top bar: the same as the system Back, so a screen's BackHandler decides
+// The back arrow in the top bar: the same as the system Back, so a screen's BackHandler decides
 @Composable
 fun BackKey(modifier: Modifier = Modifier, enabled: Boolean = true) {
     val dispatcher = LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher
-    val spoken = str(R.string.common_back)
-    Key(str(R.string.common_back_key), modifier.semantics { contentDescription = spoken }, enabled = enabled) { dispatcher?.onBackPressed() }
+    val haptics = LocalHaptics.current
+    IconButton(
+        onClick = {
+            haptics.keyPress()
+            dispatcher?.onBackPressed()
+        },
+        modifier = modifier.offset(x = (-12).dp),
+        enabled = enabled,
+    ) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = str(R.string.common_back)) }
 }
 
 // .top: 44dp, even when empty, so titles line up from screen to screen
@@ -539,25 +546,33 @@ private fun JoiningDot() {
 // A title types on, at typing speed, each time its screen is drawn
 @Composable
 fun Title(text: String) {
-    val n = typedIn(rememberTyped(typeSteps(text.length), 1))
-    Text(text, LcdType.title, cursor = n < text.length, typed = n, cursorSpace = true)
+    Text(text, LcdType.title)
 }
 
-// .rule: 2dp of ink across the 10dp bleed, the line between Home's rows; it parts a screen's sections
+// A divider between a screen's sections
 @Composable
-fun Rule(modifier: Modifier = Modifier) = Box(modifier.bleed(10.dp).fillMaxWidth().height(Lcd.pixel).background(LocalLcd.current.ink))
+fun Rule(modifier: Modifier = Modifier) = HorizontalDivider(modifier, color = MaterialTheme.colorScheme.outlineVariant)
 
-// .tag: a short inverted word beside data
+// A short word beside data, as a small tonal badge
 @Composable
-fun Tag(text: String) = Inverted {
-    Text(text, LcdType.data, Modifier.background(LocalLcd.current.ground).padding(horizontal = 6.dp))
+fun Tag(text: String) = Surface(shape = RoundedCornerShape(8.dp), color = MaterialTheme.colorScheme.secondaryContainer) {
+    Ink(MaterialTheme.colorScheme.onSecondaryContainer) {
+        Text(text, MaterialTheme.typography.labelMedium, Modifier.padding(horizontal = 8.dp, vertical = 2.dp))
+    }
 }
 
-// .warn: a consequence, in the inverted voice
+// A consequence, on the error container
 @Composable
-fun Warn(text: String) = Inverted {
-    Text(text, LcdType.data, Modifier.fillMaxWidth().background(LocalLcd.current.ground).padding(horizontal = 10.dp, vertical = 8.dp))
+fun Warn(text: String) = Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.errorContainer) {
+    Ink(MaterialTheme.colorScheme.onErrorContainer) {
+        Text(text, LcdType.data, Modifier.padding(horizontal = 16.dp, vertical = 12.dp))
+    }
 }
+
+// Our Text and sprites draw in LocalLcd's ink; this sets it for [content]
+@Composable
+fun Ink(color: Color, ground: Color = LocalLcd.current.ground, content: @Composable () -> Unit) =
+    CompositionLocalProvider(LocalLcd provides LocalLcd.current.copy(ground = ground, ink = color), LocalContentColor provides color, content = content)
 
 enum class Led { OFF, ON, BUSY }
 
@@ -568,12 +583,13 @@ enum class Led { OFF, ON, BUSY }
 @Composable
 fun LedDot(led: Led) {
     val hidden = led == Led.BUSY && loop(1200) { it in 360 until 480 || it in 660 until 720 }
-    val ink = LocalLcd.current.ink
-    val dot = Modifier.size(8.dp)
+    val c = MaterialTheme.colorScheme
+    val dot = Modifier.size(10.dp)
     when {
         hidden -> Box(dot)
-        led == Led.OFF -> Box(dot.border(Lcd.pixel, ink))
-        else -> Box(dot.background(ink))
+        led == Led.OFF -> Box(dot.border(1.5.dp, c.outline, CircleShape))
+        led == Led.BUSY -> Box(dot.background(c.tertiary, CircleShape))
+        else -> Box(dot.background(c.primary, CircleShape))
     }
 }
 
@@ -631,7 +647,6 @@ fun List<ShellLine>.shownAt(step: Int): List<String> {
  */
 @Composable
 fun Shell(label: String, led: Led, lines: List<String>, modifier: Modifier = Modifier) {
-    val ink = LocalLcd.current.ink
     val haptics = LocalHaptics.current
     // A typewriter: a tick on each frame that lands characters, none in the beat between lines.
     // A session that opens already typed starts from its count, so it stays quiet
@@ -641,9 +656,9 @@ fun Shell(label: String, led: Led, lines: List<String>, modifier: Modifier = Mod
         if (chars > last) haptics.frequentTick()
         last = chars
     }
-    Column(modifier.fillMaxWidth().border(Lcd.pixel, ink).padding(Lcd.pixel)) {
+    ElevatedCard(modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp)) {
         Row(
-            Modifier.fillMaxWidth().height(32.dp).padding(horizontal = 10.dp),
+            Modifier.fillMaxWidth().height(44.dp).padding(horizontal = 16.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -651,10 +666,9 @@ fun Shell(label: String, led: Led, lines: List<String>, modifier: Modifier = Mod
                 LedDot(led)
                 Text(label, LcdType.labelStrong)
             }
-            Text(host, LcdType.data)
+            Text(host, LcdType.mono)
         }
-        Box(Modifier.fillMaxWidth().height(Lcd.pixel).background(ink))
-        Terminal(lines, Modifier.weight(1f))
+        Terminal(lines, Modifier.weight(1f).padding(start = 8.dp, end = 8.dp, bottom = 8.dp))
     }
 }
 
@@ -666,12 +680,14 @@ fun Kv(label: String, modifier: Modifier = Modifier, fact: Boolean = false, valu
     verticalAlignment = Alignment.CenterVertically,
 ) {
     Text(label, LcdType.label)
-    Row(Modifier.weight(1f), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically, content = value)
+    Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(Lcd.tight, Alignment.End), verticalAlignment = Alignment.CenterVertically, content = value)
 }
 
 // .grp: a bold heading over a group of facts
 @Composable
-fun Group(label: String) = Text(label, LcdType.labelStrong, Modifier.padding(top = 4.dp))
+fun Group(label: String) = Ink(MaterialTheme.colorScheme.primary) {
+    Text(label, MaterialTheme.typography.titleSmall, Modifier.padding(top = 8.dp, bottom = 4.dp))
+}
 
 // .note: what a missing fact means, under its row
 @Composable
@@ -692,20 +708,20 @@ private val GLYPH = Regex("^\\[.] ")
 // them is exact, but a document's paragraphs differ in height and a count made its thumb jump
 @Composable
 fun Terminal(lines: List<String>, modifier: Modifier = Modifier, live: Boolean = true) {
-    val cursor = LocalLcd.current.ink
+    val c = MaterialTheme.colorScheme
     // A log opens on its newest line; scrolling there after the first frame showed the top first
     val list = rememberLazyListState(if (live) lines.lastIndex.coerceAtLeast(0) else 0)
     val page = rememberScrollState()
-    Inverted {
+    Ink(c.onSurface, c.surfaceContainerHighest) {
         val state = if (live) list else page
         // Nothing to scroll is no Tab stop
-        val panel = modifier.keyScroll(state, cursor, enabled = state.canScrollForward || state.canScrollBackward)
+        val panel = modifier.keyScroll(state, c.primary, enabled = state.canScrollForward || state.canScrollBackward)
             .fillMaxWidth()
-            .background(LocalLcd.current.ground)
-        if (live) TerminalList(lines, list, cursor, panel)
-        // In the terminal's 10dp padding, 4dp from its edge, as the log's
-        else Column(panel.lcdScroll(page, inset = 0.dp).padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            for (line in lines) TerminalLine(line, newest = false, cursor)
+            .clip(RoundedCornerShape(14.dp))
+            .background(c.surfaceContainerHighest)
+        if (live) TerminalList(lines, list, c.primary, panel)
+        else Column(panel.lcdScroll(page, inset = 0.dp).padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            for (line in lines) TerminalLine(line, newest = false, c.primary, mono = false)
         }
     }
 }
@@ -746,15 +762,19 @@ private fun TerminalList(lines: List<String>, list: LazyListState, cursor: Color
 }
 
 @Composable
-private fun TerminalLine(line: String, newest: Boolean, cursor: Color) {
+private fun TerminalLine(line: String, newest: Boolean, cursor: Color, mono: Boolean = true) {
     val glyph = GLYPH.find(line)?.value
-    Inverted(newest) {
+    val c = MaterialTheme.colorScheme
+    val style = if (mono) LcdType.mono else LcdType.data
+    Ink(if (newest) c.onSecondaryContainer else c.onSurface) {
         Row(
-            Modifier.fillMaxWidth().background(LocalLcd.current.ground).padding(horizontal = 4.dp, vertical = 3.dp),
+            Modifier.fillMaxWidth()
+                .then(if (newest) Modifier.clip(RoundedCornerShape(6.dp)).background(c.secondaryContainer) else Modifier)
+                .padding(horizontal = 6.dp, vertical = 3.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            if (glyph != null) Text(glyph.trim(), LcdType.data, Modifier.width(28.dp))
-            Text(line.removePrefix(glyph.orEmpty()), LcdType.data, cursor = newest)
+            if (glyph != null) Text(glyph.trim(), style, Modifier.width(28.dp))
+            Text(line.removePrefix(glyph.orEmpty()), style, cursor = newest)
         }
     }
 }

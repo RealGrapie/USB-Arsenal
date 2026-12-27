@@ -9,7 +9,7 @@ name: USB Arsenal CI
 # set, and with a debug key when they are not (a fork, a pull request).
 on:
   push:
-    branches: [ "main" ]
+    branches: [ "main", "feat/material3" ]
     tags: [ 'v*' ]
   pull_request:
     branches: [ "main" ]

@@ -19,7 +19,7 @@ object XmlStrings : StringSource {
 
     init {
         // Gradle runs unit tests in the module directory
-        listOf("strings.xml", "plurals.xml").map { File("src/main/res/values", it) }.forEach { file ->
+        listOf("strings.xml", "strings_m3.xml", "plurals.xml").map { File("src/main/res/values", it) }.forEach { file ->
             val root = DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(file).documentElement
             root.children("string").forEach { texts[it.getAttribute("name")] = unescape(it.textContent) }
             root.children("plurals").forEach { p ->

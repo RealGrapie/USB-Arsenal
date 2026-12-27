@@ -38,7 +38,8 @@ import com.usbarsenal.app.backend.setPathLinked
 import com.usbarsenal.app.lcd.Lcd
 import com.usbarsenal.app.lcd.LcdType
 import com.usbarsenal.app.lcd.LocalSwitches
-import com.usbarsenal.app.lcd.Theme
+import com.usbarsenal.app.lcd.Mode
+import com.usbarsenal.app.lcd.Palette
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -140,10 +141,11 @@ fun SettingsScreen(back: () -> Unit, openIdentity: () -> Unit, openFonts: () -> 
                 Section(str(R.string.settings_section_app))
                 Kv(str(R.string.settings_motion)) { Dip(switches.motion, { switches.motion = it }, str(R.string.settings_motion)) }
                 Kv(str(R.string.settings_haptics)) { Dip(switches.haptics, { switches.haptics = it }, str(R.string.settings_haptics)) }
-                LinkRow(str(R.string.settings_theme), switches.theme.label, { choosingTheme = true }, Modifier.opener("settings/theme"))
+                Kv(str(R.string.settings_theme)) {}
+                Segs(Mode.entries.map { it.label }, switches.mode.ordinal, { switches.mode = Mode.entries[it] }, Modifier.fillMaxWidth())
+                LinkRow(str(R.string.m3_colours), switches.palette.label, { choosingTheme = true }, Modifier.opener("settings/theme"))
 
                 Section(str(R.string.settings_section_credits))
-                LinkRow(str(R.string.settings_fonts), "SIL OFL 1.1", openFonts, Modifier.opener("settings/fonts"))
                 // The trackpad's gestures follow libinput's touchpad rules
                 LinkRow(str(R.string.settings_touchpad), "libinput, MIT", { context.open(LIBINPUT) }, Modifier.opener("settings/libinput"))
 
@@ -172,15 +174,15 @@ fun SettingsScreen(back: () -> Unit, openIdentity: () -> Unit, openFonts: () -> 
             onDismiss = { choosingUdc = false },
             detail = { name -> udcs.firstOrNull { it.name == name }?.state.orEmpty() },
         )
-        // The pick cuts the whole screen over in one frame, as an LCD would
+        // Wallpaper is Material You (Android 12 and later); the rest are seeds for a generated scheme
         ChoiceSheet(
-            choosingTheme, str(R.string.settings_theme), Theme.entries.map { it.label }, switches.theme.label, "",
+            choosingTheme, str(R.string.m3_colours), Palette.supported.map { it.label }, switches.palette.label, "",
             onPick = { label ->
                 choosingTheme = false
-                switches.theme = Theme.entries.first { it.label == label }
+                switches.palette = Palette.supported.first { it.label == label }
             },
             onDismiss = { choosingTheme = false },
-            detail = { label -> if (Theme.entries.first { it.label == label }.lit) str(R.string.settings_theme_lit) else str(R.string.settings_theme_negative) },
+            detail = { label -> if (label == Palette.Dynamic.label) "Material You" else "" },
         )
     }
 }

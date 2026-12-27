@@ -1,5 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- DESIGN.md's lcd token, for what Compose does not draw: the icon and the launch window -->
-    <color name="lcd">#FFA62E</color>
+    <!-- The launcher icon: Amber's Material 3 tones, primary container, primary and on-primary-container -->
+    <color name="icon_ground">#FFDDB3</color>
+    <color name="icon_disc">#FFB95C</color>
+    <color name="icon_ink">#2A1800</color>
+    <!-- The launch window before Compose draws, light and dark -->
+    <color name="ground">#FFFBF8</color>
+    <color name="pin">#3B2A10</color>
 </resources>
